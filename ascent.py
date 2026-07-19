@@ -49,3 +49,69 @@ def wrap_angle(deg):
     while deg < -180.0:
         deg += 360.0
     return deg
+
+
+#alt m, temp K, pressure Pa, lapse K/m
+ISA_LAYERS = [
+    (0.0, 288.15, 101325.0, -0.0065),
+    (11000.0, 216.65, 22632.06, 0.0),
+    (20000.0, 216.65, 5474.889, 0.001),
+    (32000.0, 228.65, 868.0187, 0.0028),
+    (47000.0, 270.65, 110.9063, 0.0),
+    (51000.0, 270.65, 66.93887, -0.0028),
+    (71000.0, 214.65, 3.956420, -0.002),
+    (84852.0, 186.946, 0.373384, 0.0),
+]
+
+
+def atmosphere(altitude):
+    """Return (temperature K, pressure Pa, density kg/m^3) for a geopotential
+    altitude in metres. Standard atmosphere up to 84.8 km."""
+    if altitude >= ATMO_TOP:
+        return 2.7, 0.0, 0.0
+    if altitude < 0.0:
+        altitude = 0.0
+
+    if altitude <= 84852.0:
+        layer = ISA_LAYERS[0]
+        for candidate in ISA_LAYERS:
+            if altitude >= candidate[0]:
+                layer = candidate
+            else:
+                break
+        base_h, base_t, base_p, lapse = layer
+        if abs(lapse) < 1e-9:
+            temp = base_t
+            press = base_p * math.exp(-G0 * (altitude - base_h) / (R_AIR * base_t))
+        else:
+            temp = base_t + lapse * (altitude - base_h)
+            press = base_p * (temp / base_t) ** (-G0 * lapse / R_AIR)
+    else:
+        #the tables stop here, nothing above it yet
+        return 186.946, 0.0, 0.0
+
+    density = press / (R_AIR * temp) if temp > 0 else 0.0
+    return temp, press, density
+
+
+def speed_of_sound(temperature):
+    return math.sqrt(GAMMA_AIR * R_AIR * max(temperature, 1.0))
+
+
+#scratch check against the published ISA numbers, take this out later
+def _atmosphere_check():
+    published = [
+        (0, 288.15, 101325.0),
+        (11000, 216.65, 22632.1),
+        (20000, 216.65, 5474.9),
+        (32000, 228.65, 868.02),
+        (47000, 270.65, 110.91),
+    ]
+    for alt, temp, press in published:
+        t, p, d = atmosphere(alt)
+        print("%6d m   T %7.2f (%7.2f)   P %10.3f (%10.3f)"
+              % (alt, t, temp, p, press))
+
+
+if __name__ == "__main__":
+    _atmosphere_check()
