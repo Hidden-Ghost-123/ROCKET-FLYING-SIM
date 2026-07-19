@@ -85,7 +85,7 @@ def atmosphere(altitude):
             press = base_p * math.exp(-G0 * (altitude - base_h) / (R_AIR * base_t))
         else:
             temp = base_t + lapse * (altitude - base_h)
-            press = base_p * (temp / base_t) ** (-G0 * lapse / R_AIR)
+            press = base_p * (temp / base_t) ** (-G0 / (lapse * R_AIR))
     else:
         #the tables stop here, nothing above it yet
         return 186.946, 0.0, 0.0
