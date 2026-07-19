@@ -66,7 +66,8 @@ ISA_LAYERS = [
 
 def atmosphere(altitude):
     """Return (temperature K, pressure Pa, density kg/m^3) for a geopotential
-    altitude in metres. Standard atmosphere up to 84.8 km."""
+    altitude in metres. Standard atmosphere up to 84.8 km, then an exponential
+    tail that fades out at ATMO_TOP."""
     if altitude >= ATMO_TOP:
         return 2.7, 0.0, 0.0
     if altitude < 0.0:
@@ -87,8 +88,11 @@ def atmosphere(altitude):
             temp = base_t + lapse * (altitude - base_h)
             press = base_p * (temp / base_t) ** (-G0 / (lapse * R_AIR))
     else:
-        #the tables stop here, nothing above it yet
-        return 186.946, 0.0, 0.0
+        temp = 186.946
+        press = 0.373384 * math.exp(-G0 * (altitude - 84852.0) / (R_AIR * temp))
+        #taper to zero so drag doesn't hang around forever
+        taper = 1.0 - inv_lerp(84852.0, ATMO_TOP, altitude)
+        press *= clamp(taper, 0.0, 1.0)
 
     density = press / (R_AIR * temp) if temp > 0 else 0.0
     return temp, press, density
