@@ -9,6 +9,8 @@ ASCENT - Rocket Design and Launch Simulator
 
 import math
 
+import pygame
+
 #earth, near enough
 G0 = 9.80665                    #  m/s^2
 MU = 3.986004418e14             #grav param
@@ -49,6 +51,12 @@ def wrap_angle(deg):
     while deg < -180.0:
         deg += 360.0
     return deg
+
+
+def safe_normalise(vec):
+    if vec.length_squared() < 1e-12:
+        return pygame.math.Vector2(0.0, 1.0)
+    return vec.normalize()
 
 
 #alt m, temp K, pressure Pa, lapse K/m
@@ -100,6 +108,56 @@ def atmosphere(altitude):
 
 def speed_of_sound(temperature):
     return math.sqrt(GAMMA_AIR * R_AIR * max(temperature, 1.0))
+
+
+#cd vs mach, roughly a slender rocket: low, transonic hump, then calms down
+MACH_CD_TABLE = [
+    (0.0, 0.28),
+    (0.6, 0.30),
+    (0.85, 0.42),
+    (1.0, 0.62),
+    (1.2, 0.58),
+    (1.6, 0.46),
+    (2.5, 0.36),
+    (4.0, 0.30),
+    (6.0, 0.27),
+    (12.0, 0.25),
+]
+
+
+def drag_coefficient(mach):
+    if mach <= MACH_CD_TABLE[0][0]:
+        return MACH_CD_TABLE[0][1]
+    if mach >= MACH_CD_TABLE[-1][0]:
+        return MACH_CD_TABLE[-1][1]
+    for i in range(len(MACH_CD_TABLE) - 1):
+        m0, c0 = MACH_CD_TABLE[i]
+        m1, c1 = MACH_CD_TABLE[i + 1]
+        if m0 <= mach <= m1:
+            return lerp(c0, c1, inv_lerp(m0, m1, mach))
+    return 0.3
+
+
+def gravity_accel(pos):
+    r_sq = pos.length_squared()
+    if r_sq < 1.0:
+        return pygame.math.Vector2(0.0, 0.0)
+    r = math.sqrt(r_sq)
+    return pos * (-MU / (r_sq * r))
+
+
+def east_unit(pos):
+    """Unit vector pointing 'east' along the surface below the given point.
+    The planet spins in this direction, so it is also the free launch boost."""
+    east = pygame.math.Vector2(pos.y, -pos.x)
+    return safe_normalise(east)
+
+
+def atmosphere_velocity(pos):
+    """Velocity of the air at a point, because the atmosphere rotates with the
+    planet. Forgetting this makes drag wrong by about 400 m/s at the pad."""
+    r = pos.length()
+    return east_unit(pos) * (OMEGA_EARTH * r * LAUNCH_LAT_FACTOR)
 
 
 #scratch check against the published ISA numbers, take this out later
