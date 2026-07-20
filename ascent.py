@@ -24,6 +24,7 @@ GAMMA_AIR = 1.4
 
 # cape-ish latitude so we only get some of earth's spin for free
 LAUNCH_LAT_FACTOR = math.cos(math.radians(28.5))
+PAD_HEIGHT = 3.0                # pad holds us off the dirt
 
 
 def clamp(value, low, high):
@@ -158,6 +159,93 @@ def atmosphere_velocity(pos):
     planet. Forgetting this makes drag wrong by about 400 m/s at the pad."""
     r = pos.length()
     return east_unit(pos) * (OMEGA_EARTH * r * LAUNCH_LAT_FACTOR)
+
+
+def orbital_state(pos, vel):
+    """Classic two body elements from a position and velocity vector."""
+    r = pos.length()
+    v = vel.length()
+    if r < 1.0:
+        r = 1.0
+    energy = 0.5 * v * v - MU / r
+    ang_mom = pos.x * vel.y - pos.y * vel.x
+
+    ecc_vec = (pos * (v * v - MU / r) - vel * pos.dot(vel)) / MU
+    ecc = ecc_vec.length()
+
+    result = {
+        "energy": energy,
+        "h": ang_mom,
+        "e": ecc,
+        "ecc_vec": ecc_vec,
+        "r": r,
+        "v": v,
+    }
+
+    if energy < -1e-6:
+        sma = -MU / (2.0 * energy)
+        result["a"] = sma
+        result["apoapsis"] = sma * (1.0 + ecc) - R_EARTH
+        result["periapsis"] = sma * (1.0 - ecc) - R_EARTH
+        result["period"] = 2.0 * math.pi * math.sqrt(abs(sma) ** 3 / MU)
+        result["closed"] = True
+    else:
+        sma = -MU / (2.0 * energy) if abs(energy) > 1e-9 else -1e12
+        result["a"] = sma
+        result["apoapsis"] = float("inf")
+        result["periapsis"] = sma * (1.0 - ecc) - R_EARTH
+        result["period"] = float("inf")
+        result["closed"] = False
+
+    return result
+
+
+def time_to_apoapsis(pos, vel):
+    """Seconds until we next reach apoapsis, or None if the orbit is open."""
+    state = orbital_state(pos, vel)
+    if not state["closed"]:
+        return None
+    ecc = state["e"]
+    sma = state["a"]
+    if ecc < 1e-6 or sma <= 0:
+        return None
+
+    r = state["r"]
+    cos_nu = clamp(state["ecc_vec"].dot(pos) / (ecc * r), -1.0, 1.0)
+    true_anom = math.acos(cos_nu)
+    if pos.dot(vel) < 0:
+        true_anom = 2.0 * math.pi - true_anom
+
+    ecc_anom = 2.0 * math.atan2(
+        math.sqrt(max(1.0 - ecc, 0.0)) * math.sin(true_anom * 0.5),
+        math.sqrt(max(1.0 + ecc, 0.0)) * math.cos(true_anom * 0.5),
+    )
+    mean_anom = ecc_anom - ecc * math.sin(ecc_anom)
+    mean_anom = mean_anom % (2.0 * math.pi)
+
+    mean_motion = math.sqrt(MU / (sma ** 3))
+    remaining = (math.pi - mean_anom) / mean_motion
+    if remaining < 0:
+        remaining += 2.0 * math.pi / mean_motion
+    return remaining
+
+
+def terrain_height(angle):
+    """Deterministic hills so the ground is not a perfectly smooth arc.
+    Flattened near the launch site because we did pour concrete there."""
+    hills = (
+        420.0 * math.sin(angle * 137.0)
+        + 260.0 * math.sin(angle * 311.0 + 1.7)
+        + 130.0 * math.sin(angle * 907.0 + 0.4)
+    )
+    hills = max(hills, -300.0)
+    #pad is dead flat, terrain fades back in over the next third of a degree
+    delta = abs(wrap_angle(math.degrees(angle - math.pi * 0.5)))
+    if delta < 0.05:
+        return 0.0
+    if delta < 0.35:
+        hills *= inv_lerp(0.05, 0.35, delta)
+    return hills
 
 
 #scratch check against the published ISA numbers, take this out later
