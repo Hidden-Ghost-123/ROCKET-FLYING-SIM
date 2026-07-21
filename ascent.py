@@ -281,6 +281,13 @@ class Design:
     def total_mass(self):
         return sum(self.stage_wet_mass(i) for i in range(len(self.stages)))
 
+    def mass_above(self, index):
+        """Everything the given stage has to push, not counting itself."""
+        total = 0.0
+        for i in range(index + 1, len(self.stages)):
+            total += self.stage_wet_mass(i)
+        return total
+
     def stage_engines(self, index):
         return [p for p in self.stage_parts(index) if p.category == "engine"]
 
@@ -310,13 +317,15 @@ class Design:
         return sum(e.thrust * e.isp_sl for e in engines) / thrust
 
     def stage_delta_v(self, index):
-        """Tsiolkovsky."""
+        """Tsiolkovsky, using vacuum Isp. Optimistic for a first stage but it
+        is the number everyone quotes."""
         fuel = self.stage_fuel_mass(index)
-        isp = self.stage_isp_sl(index)
+        isp = self.stage_isp_vac(index)
         if fuel <= 0 or isp <= 0:
             return 0.0
-        m0 = self.stage_wet_mass(index)
-        m1 = self.stage_dry_mass(index)
+        upper = self.mass_above(index)
+        m0 = upper + self.stage_wet_mass(index)
+        m1 = upper + self.stage_dry_mass(index)
         if m1 <= 0 or m0 <= m1:
             return 0.0
         return isp * G0 * math.log(m0 / m1)
