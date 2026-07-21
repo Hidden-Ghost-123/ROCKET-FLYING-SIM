@@ -249,6 +249,82 @@ CATEGORY_LABELS = {
 }
 
 
+class Design:
+    """A rocket on the drawing board. stages[0] is the bottom stage and the
+    first one to fire; the last entry in the list sits at the top."""
+
+    def __init__(self, name="Untitled Vehicle"):
+        self.name = name
+        self.stages = [[]]
+
+
+    def stage_parts(self, index):
+        return [CATALOGUE[k] for k in self.stages[index] if k in CATALOGUE]
+
+    def all_parts(self):
+        out = []
+        for stage in self.stages:
+            for key in stage:
+                if key in CATALOGUE:
+                    out.append(CATALOGUE[key])
+        return out
+
+    def stage_dry_mass(self, index):
+        return sum(p.mass for p in self.stage_parts(index))
+
+    def stage_fuel_mass(self, index):
+        return sum(p.fuel for p in self.stage_parts(index))
+
+    def stage_wet_mass(self, index):
+        return self.stage_dry_mass(index) + self.stage_fuel_mass(index)
+
+    def total_mass(self):
+        return sum(self.stage_wet_mass(i) for i in range(len(self.stages)))
+
+    def stage_engines(self, index):
+        return [p for p in self.stage_parts(index) if p.category == "engine"]
+
+    def stage_thrust_vac(self, index):
+        return sum(p.thrust for p in self.stage_engines(index))
+
+    def stage_thrust_sl(self, index):
+        # sea level thrust just scales by the isp ratio
+        total = 0.0
+        for eng in self.stage_engines(index):
+            if eng.isp_vac > 0:
+                total += eng.thrust * (eng.isp_sl / eng.isp_vac)
+        return total
+
+    def stage_isp_vac(self, index):
+        engines = self.stage_engines(index)
+        thrust = sum(e.thrust for e in engines)
+        if thrust <= 0:
+            return 0.0
+        return sum(e.thrust * e.isp_vac for e in engines) / thrust
+
+    def stage_isp_sl(self, index):
+        engines = self.stage_engines(index)
+        thrust = sum(e.thrust for e in engines)
+        if thrust <= 0:
+            return 0.0
+        return sum(e.thrust * e.isp_sl for e in engines) / thrust
+
+    def stage_delta_v(self, index):
+        """Tsiolkovsky."""
+        fuel = self.stage_fuel_mass(index)
+        isp = self.stage_isp_sl(index)
+        if fuel <= 0 or isp <= 0:
+            return 0.0
+        m0 = self.stage_wet_mass(index)
+        m1 = self.stage_dry_mass(index)
+        if m1 <= 0 or m0 <= m1:
+            return 0.0
+        return isp * G0 * math.log(m0 / m1)
+
+    def total_delta_v(self):
+        return sum(self.stage_delta_v(i) for i in range(len(self.stages)))
+
+
 def gravity_accel(pos):
     r_sq = pos.length_squared()
     if r_sq < 1.0:
