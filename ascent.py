@@ -8,6 +8,7 @@ ASCENT - Rocket Design and Launch Simulator
 
 
 import math
+from dataclasses import dataclass
 
 import pygame
 
@@ -58,6 +59,20 @@ def safe_normalise(vec):
     if vec.length_squared() < 1e-12:
         return pygame.math.Vector2(0.0, 1.0)
     return vec.normalize()
+
+
+def fmt_mass(kg):
+    if kg >= 1000.0:
+        return "%.1f t" % (kg / 1000.0)
+    return "%.0f kg" % kg
+
+
+def fmt_force(newtons):
+    if newtons >= 1e6:
+        return "%.2f MN" % (newtons / 1e6)
+    if newtons >= 1000.0:
+        return "%.0f kN" % (newtons / 1000.0)
+    return "%.0f N" % newtons
 
 
 #alt m, temp K, pressure Pa, lapse K/m
@@ -137,6 +152,101 @@ def drag_coefficient(mach):
         if m0 <= mach <= m1:
             return lerp(c0, c1, inv_lerp(m0, m1, mach))
     return 0.3
+
+
+@dataclass
+class Part:
+    key: str
+    name: str
+    category: str          # engine | tank | payload | utility
+    mass: float            #  dry mass, kg
+    fuel: float = 0.0      # propellant, kg
+    thrust: float = 0.0    # vac thrust, N
+    isp_vac: float = 0.0
+    isp_sl: float = 0.0
+    diameter: float = 3.7
+    length: float = 4.0
+    drag_mult: float = 1.0
+    turn_bonus: float = 0.0
+    desc: str = ""
+
+    @property
+    def wet_mass(self):
+        return self.mass + self.fuel
+
+
+PART_LIST = [
+    Part("eng_vulcan", "VULCAN-1 Booster", "engine", 8400.0,
+         thrust=7770000.0, isp_vac=304.0, isp_sl=263.0,
+         diameter=5.6, length=5.6,
+         desc="Kerolox gas generator monster. Huge thrust, thirsty."),
+    Part("eng_meridian", "MERIDIAN-9", "engine", 490.0,
+         thrust=934000.0, isp_vac=311.0, isp_sl=282.0,
+         diameter=3.7, length=3.1,
+         desc="Compact kerolox workhorse. Good all-rounder."),
+    Part("eng_titan", "TITAN-X Sustainer", "engine", 3180.0,
+         thrust=2280000.0, isp_vac=452.0, isp_sl=366.0,
+         diameter=4.2, length=4.3,
+         desc="Hydrolox staged combustion. Superb Isp, poor thrust to weight."),
+    Part("eng_auriga", "AURIGA-3 Upper", "engine", 300.0,
+         thrust=110000.0, isp_vac=451.0, isp_sl=190.0,
+         diameter=2.4, length=4.1,
+         desc="Vacuum-optimised upper stage engine. Useless in thick air."),
+    Part("eng_pebble", "PEBBLE Kick Motor", "engine", 95.0,
+         thrust=64000.0, isp_vac=326.0, isp_sl=248.0,
+         diameter=1.6, length=1.4,
+         desc="Small kick stage for trimming an orbit."),
+    Part("eng_castor", "CASTOR-S Solid", "engine", 4100.0, fuel=42000.0,
+         thrust=1400000.0, isp_vac=274.0, isp_sl=237.0,
+         diameter=3.0, length=17.0,
+         desc="Strap-on solid. Fuel is built in and cannot be throttled."),
+
+    Part("tank_small", "TK-100 Tank", "tank", 400.0, fuel=4000.0,
+         diameter=2.4, length=3.4, desc="Small kerolox tank."),
+    Part("tank_med", "TK-400 Tank", "tank", 1250.0, fuel=18000.0,
+         diameter=3.7, length=7.2, desc="Medium kerolox tank."),
+    Part("tank_large", "TK-900 Tank", "tank", 3600.0, fuel=62000.0,
+         diameter=3.7, length=21.0, desc="Large kerolox tank."),
+    Part("tank_core", "TK-2000 Core", "tank", 9200.0, fuel=168000.0,
+         diameter=5.6, length=34.0, desc="First stage core tank."),
+    Part("tank_hydro", "HY-300 Hydrogen", "tank", 3100.0, fuel=38000.0,
+         diameter=4.2, length=18.0,
+         desc="Cryogenic hydrolox tank. Light propellant, bulky structure."),
+
+    Part("pay_cubesat", "Cubesat Rack", "payload", 140.0,
+         diameter=1.4, length=1.2, desc="Twelve smallsats on a dispenser."),
+    Part("pay_probe", "Science Probe", "payload", 720.0,
+         diameter=2.0, length=2.6, desc="Deep space probe bus."),
+    Part("pay_comsat", "Comsat", "payload", 1450.0,
+         diameter=2.8, length=3.4, desc="Geostationary communications bird."),
+    Part("pay_crew", "Crew Capsule", "payload", 4300.0,
+         diameter=3.9, length=5.2, desc="Four seats. Do try to bring it back."),
+
+    Part("util_fairing", "Nose Fairing", "utility", 320.0,
+         diameter=3.9, length=6.0, drag_mult=0.82,
+         desc="Aerodynamic nose cone. Cuts drag by about 18 percent."),
+    Part("util_fins", "Grid Fins", "utility", 190.0,
+         diameter=3.9, length=1.0, turn_bonus=8.0,
+         desc="Improves control authority in the lower atmosphere."),
+    Part("util_rcs", "RCS Pack", "utility", 160.0,
+         diameter=2.2, length=1.0, turn_bonus=6.0,
+         desc="Cold gas thrusters. Works where fins do not."),
+    Part("util_avionics", "Avionics Ring", "utility", 210.0,
+         diameter=3.7, length=0.8, turn_bonus=3.0,
+         desc="Flight computer. Slightly steadier steering everywhere."),
+]
+
+CATALOGUE = {}
+for _part in PART_LIST:
+    CATALOGUE[_part.key] = _part
+
+CATEGORIES = ["engine", "tank", "payload", "utility"]
+CATEGORY_LABELS = {
+    "engine": "ENGINES",
+    "tank": "TANKS",
+    "payload": "PAYLOAD",
+    "utility": "UTILITY",
+}
 
 
 def gravity_accel(pos):
