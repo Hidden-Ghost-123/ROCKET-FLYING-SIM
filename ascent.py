@@ -6,11 +6,15 @@
 ASCENT - Rocket Design and Launch Simulator
 """
 
+import json
+
 
 import math
 from dataclasses import dataclass
 
 import pygame
+
+SAVE_FILE = "ascent_save.json"
 
 #earth, near enough
 G0 = 9.80665                    #  m/s^2
@@ -25,6 +29,9 @@ GAMMA_AIR = 1.4
 
 # cape-ish latitude so we only get some of earth's spin for free
 LAUNCH_LAT_FACTOR = math.cos(math.radians(28.5))
+
+#tuning knobs
+BASE_TURN_RATE = 22.0           # deg/s with no aero
 PAD_HEIGHT = 3.0                # pad holds us off the dirt
 
 
@@ -332,6 +339,137 @@ class Design:
 
     def total_delta_v(self):
         return sum(self.stage_delta_v(i) for i in range(len(self.stages)))
+
+    def liftoff_twr(self):
+        mass = self.total_mass()
+        if mass <= 0:
+            return 0.0
+        return self.stage_thrust_sl(0) / (mass * G0)
+
+    def stage_twr_vac(self, index):
+        mass = self.mass_above(index) + self.stage_wet_mass(index)
+        if mass <= 0:
+            return 0.0
+        return self.stage_thrust_vac(index) / (mass * G0)
+
+    def max_diameter(self):
+        parts = self.all_parts()
+        if not parts:
+            return 3.7
+        return max(p.diameter for p in parts)
+
+    def frontal_area(self):
+        radius = self.max_diameter() * 0.5
+        return math.pi * radius * radius
+
+    def drag_multiplier(self):
+        mult = 1.0
+        for part in self.all_parts():
+            mult *= part.drag_mult
+        return mult
+
+    def turn_bonus(self):
+        return sum(p.turn_bonus for p in self.all_parts())
+
+    def total_length(self):
+        length = 0.0
+        for stage in self.stages:
+            for key in stage:
+                if key in CATALOGUE:
+                    length += CATALOGUE[key].length
+        return max(length, 1.0)
+
+    def payload_mass(self):
+        return sum(p.mass for p in self.all_parts() if p.category == "payload")
+
+
+    def problems(self):
+        """Return a list of human readable reasons this thing will not fly."""
+        issues = []
+        if not self.all_parts():
+            issues.append("The vehicle is empty.")
+            return issues
+        if self.stage_thrust_sl(0) <= 0:
+            issues.append("First stage has no engine.")
+        if self.liftoff_twr() < 1.0:
+            issues.append("Liftoff TWR below 1.0 - it will sit on the pad.")
+        for i in range(len(self.stages)):
+            if not self.stages[i]:
+                issues.append("Stage %d is empty." % (i + 1))
+                continue
+            if self.stage_engines(i) and self.stage_fuel_mass(i) <= 0:
+                issues.append("Stage %d has engines but no propellant." % (i + 1))
+            if not self.stage_engines(i) and self.stage_fuel_mass(i) > 0:
+                issues.append("Stage %d carries fuel it cannot burn." % (i + 1))
+        return issues
+
+    def is_flyable(self):
+        return not self.problems()
+
+
+    def add_part(self, stage_index, key):
+        if key in CATALOGUE and 0 <= stage_index < len(self.stages):
+            self.stages[stage_index].append(key)
+
+    def remove_last(self, stage_index):
+        if 0 <= stage_index < len(self.stages) and self.stages[stage_index]:
+            self.stages[stage_index].pop()
+
+    def add_stage(self):
+        self.stages.append([])
+
+    def remove_stage(self, index):
+        if len(self.stages) > 1 and 0 <= index < len(self.stages):
+            self.stages.pop(index)
+
+    def clear(self):
+        self.stages = [[]]
+
+
+    def to_dict(self):
+        return {"name": self.name, "stages": [list(s) for s in self.stages]}
+
+    @staticmethod
+    def from_dict(data):
+        design = Design(data.get("name", "Unnamed"))
+        stages = data.get("stages") or [[]]
+        design.stages = [list(s) for s in stages]
+        if not design.stages:
+            design.stages = [[]]
+        return design
+
+    def copy(self):
+        return Design.from_dict(self.to_dict())
+
+
+# a couple of rockets so there's something to fly right away
+def build_presets():
+    presets = []
+
+    sparrow = Design("Sparrow LV")
+    sparrow.stages = [
+        ["eng_meridian", "tank_med", "util_fins"],
+        ["eng_pebble", "tank_small", "pay_cubesat", "util_fairing"],
+    ]
+    presets.append(sparrow)
+
+    harrier = Design("Harrier II")
+    harrier.stages = [
+        ["eng_meridian", "eng_meridian", "tank_core", "util_fins"],
+        ["eng_auriga", "eng_auriga", "tank_med", "util_avionics"],
+        ["pay_comsat", "util_fairing"],
+    ]
+    presets.append(harrier)
+
+    bastion = Design("Bastion Heavy")
+    bastion.stages = [
+        ["eng_vulcan", "tank_core", "util_fins"],
+        ["eng_titan", "tank_med", "util_avionics"],
+        ["eng_auriga", "tank_small", "pay_crew", "util_fairing", "util_rcs"],
+    ]
+    presets.append(bastion)
+
+    return presets
 
 
 def gravity_accel(pos):
