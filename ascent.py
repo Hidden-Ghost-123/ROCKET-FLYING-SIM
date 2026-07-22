@@ -760,7 +760,8 @@ class Vehicle:
 
 
     def _derivative(self, pos, vel, thrust_vec, mass):
-        """Returns (dPos/dt, dVel/dt) at the state it is handed."""
+        """Returns (dPos/dt, dVel/dt) for the RK4 integrator. Thrust and mass
+        are held constant across the step, which is fine at 50 Hz."""
         acc = gravity_accel(pos)
 
         altitude = pos.length() - R_EARTH
@@ -811,10 +812,17 @@ class Vehicle:
                 self.time += dt
                 return
 
-        #plain euler, one derivative per step
-        _, acc = self._derivative(self.pos, self.vel, thrust_vec, mass)
-        self.vel = self.vel + acc * dt
-        self.pos = self.pos + self.vel * dt
+        pos, vel = self.pos, self.vel
+        k1p, k1v = self._derivative(pos, vel, thrust_vec, mass)
+        k2p, k2v = self._derivative(pos + k1p * (dt * 0.5),
+                                    vel + k1v * (dt * 0.5), thrust_vec, mass)
+        k3p, k3v = self._derivative(pos + k2p * (dt * 0.5),
+                                    vel + k2v * (dt * 0.5), thrust_vec, mass)
+        k4p, k4v = self._derivative(pos + k3p * dt,
+                                    vel + k3v * dt, thrust_vec, mass)
+
+        self.pos = pos + (k1p + k2p * 2.0 + k3p * 2.0 + k4p) * (dt / 6.0)
+        self.vel = vel + (k1v + k2v * 2.0 + k3v * 2.0 + k4v) * (dt / 6.0)
 
         self.time += dt
         self._refresh_readouts(dt, thrust / mass)
