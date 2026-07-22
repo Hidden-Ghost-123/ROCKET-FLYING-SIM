@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 import pygame
 
+PHYS_DT = 0.02          # fixed physics step (s)
+
 SAVE_FILE = "ascent_save.json"
 
 #earth, near enough
@@ -32,6 +34,7 @@ LAUNCH_LAT_FACTOR = math.cos(math.radians(28.5))
 
 #tuning knobs
 BASE_TURN_RATE = 22.0           # deg/s with no aero
+STRUCTURAL_Q_LIMIT = 92000.0    # Pa of q before it snaps
 PAD_HEIGHT = 3.0                # pad holds us off the dirt
 
 
@@ -579,6 +582,270 @@ def terrain_height(angle):
     if delta < 0.35:
         hills *= inv_lerp(0.05, 0.35, delta)
     return hills
+
+
+class LiveStage:
+    """A stage as it exists during flight, with fuel that drains."""
+
+    def __init__(self, parts):
+        self.parts = list(parts)
+        self.dry_mass = sum(p.mass for p in parts)
+        self.fuel_max = sum(p.fuel for p in parts)
+        self.fuel = self.fuel_max
+
+        engines = [p for p in parts if p.category == "engine"]
+        self.engine_count = len(engines)
+        self.thrust_vac = sum(e.thrust for e in engines)
+        if self.thrust_vac > 0:
+            self.isp_vac = sum(e.thrust * e.isp_vac for e in engines) / self.thrust_vac
+            self.isp_sl = sum(e.thrust * e.isp_sl for e in engines) / self.thrust_vac
+        else:
+            self.isp_vac = 0.0
+            self.isp_sl = 0.0
+
+        if self.isp_vac > 0:
+            self.mdot_max = self.thrust_vac / (self.isp_vac * G0)
+        else:
+            self.mdot_max = 0.0
+
+        # solids can't be throttled or shut off once lit
+        self.solid = any(e.key == "eng_castor" for e in engines)
+        self.ignited = False
+
+    @property
+    def mass(self):
+        return self.dry_mass + self.fuel
+
+    @property
+    def has_engine(self):
+        return self.thrust_vac > 0.0
+
+    def fuel_fraction(self):
+        if self.fuel_max <= 0:
+            return 0.0
+        return self.fuel / self.fuel_max
+
+
+class Vehicle:
+    """Everything that is currently flying."""
+
+    def __init__(self, design):
+        self.design = design
+        self.stages = [LiveStage(design.stage_parts(i))
+                       for i in range(len(design.stages))]
+        self.current = 0
+
+        self.area = design.frontal_area()
+        self.drag_mult = design.drag_multiplier()
+        self.turn_bonus = design.turn_bonus()
+        self.length = design.total_length()
+
+        # start at the top of the planet so screen-up is actually up
+        launch_angle = math.pi * 0.5
+        surface_r = R_EARTH + terrain_height(launch_angle) + PAD_HEIGHT
+        self.pos = pygame.math.Vector2(
+            math.cos(launch_angle) * surface_r,
+            math.sin(launch_angle) * surface_r,
+        )
+        self.vel = atmosphere_velocity(self.pos)
+
+        self.heading = 90.0        # world deg, 90 = straight up
+        self.throttle = 1.0
+        self.time = 0.0
+        self.on_pad = True
+        self.destroyed = False
+        self.destroy_reason = ""
+
+        # stuff we keep for the report
+        self.max_q = 0.0
+        self.max_q_time = 0.0
+        self.max_accel = 0.0
+        self.max_altitude = 0.0
+        self.max_speed = 0.0
+
+        #live readouts, redone every step
+        self.altitude = 0.0
+        self.speed = 0.0
+        self.vertical_speed = 0.0
+        self.dynamic_pressure = 0.0
+        self.mach = 0.0
+        self.current_thrust = 0.0
+        self.accel = 0.0
+        self.air_density = 0.0
+
+
+    def active_stage(self):
+        if 0 <= self.current < len(self.stages):
+            return self.stages[self.current]
+        return None
+
+    def total_mass(self):
+        return sum(s.mass for s in self.stages[self.current:])
+
+    def stages_left(self):
+        return len(self.stages) - self.current
+
+    def remaining_delta_v(self):
+        """Recompute the delta-v map with the fuel we actually have left."""
+        total = 0.0
+        for i in range(self.current, len(self.stages)):
+            stage = self.stages[i]
+            if stage.fuel <= 0 or stage.isp_vac <= 0:
+                continue
+            upper = sum(s.mass for s in self.stages[i + 1:])
+            m0 = upper + stage.mass
+            m1 = upper + stage.dry_mass
+            if m1 > 0 and m0 > m1:
+                total += stage.isp_vac * G0 * math.log(m0 / m1)
+        return total
+
+    def stage_delta_v_left(self):
+        stage = self.active_stage()
+        if stage is None or stage.fuel <= 0 or stage.isp_vac <= 0:
+            return 0.0
+        upper = sum(s.mass for s in self.stages[self.current + 1:])
+        m0 = upper + stage.mass
+        m1 = upper + stage.dry_mass
+        if m1 <= 0 or m0 <= m1:
+            return 0.0
+        return stage.isp_vac * G0 * math.log(m0 / m1)
+
+    def up_vector(self):
+        return safe_normalise(self.pos)
+
+    def heading_vector(self):
+        rad = math.radians(self.heading)
+        return pygame.math.Vector2(math.cos(rad), math.sin(rad))
+
+    def pitch_above_horizon(self):
+        """0 = flat along the horizon, 90 = straight up."""
+        up = self.up_vector()
+        head = self.heading_vector()
+        return math.degrees(math.asin(clamp(up.dot(head), -1.0, 1.0)))
+
+    def prograde_angle(self):
+        if self.vel.length_squared() < 1e-6:
+            return self.heading
+        return math.degrees(math.atan2(self.vel.y, self.vel.x))
+
+    def surface_velocity(self):
+        return self.vel - atmosphere_velocity(self.pos)
+
+
+    def engine_output(self, pressure):
+        """Return (thrust in N, mass flow in kg/s) at the given ambient
+        pressure, honouring throttle and remaining propellant."""
+        stage = self.active_stage()
+        if stage is None or not stage.has_engine or stage.fuel <= 0:
+            return 0.0, 0.0
+
+        throttle = 1.0 if stage.solid and stage.ignited else self.throttle
+        if throttle <= 0.0:
+            return 0.0, 0.0
+
+        ratio = clamp(pressure / P_SEA_LEVEL, 0.0, 1.0)
+        isp = lerp(stage.isp_vac, stage.isp_sl, ratio)
+        mdot = stage.mdot_max * throttle
+        thrust = mdot * isp * G0
+        return thrust, mdot
+
+    def do_staging(self):
+        if self.current >= len(self.stages) - 1:
+            return False
+        self.current += 1
+        stage = self.active_stage()
+        if stage is not None and stage.solid:
+            stage.ignited = True
+        return True
+
+    def _refresh_readouts(self, dt, thrust_accel):
+        self.altitude = self.pos.length() - R_EARTH
+        temp, press, rho = atmosphere(self.altitude)
+        self.air_density = rho
+
+        air_rel = self.surface_velocity()
+        air_speed = air_rel.length()
+        self.speed = self.vel.length()
+        self.vertical_speed = self.vel.dot(self.up_vector())
+        self.dynamic_pressure = 0.5 * rho * air_speed * air_speed
+        self.mach = air_speed / speed_of_sound(temp) if rho > 0 else 0.0
+        self.accel = thrust_accel
+
+        if self.dynamic_pressure > self.max_q:
+            self.max_q = self.dynamic_pressure
+            self.max_q_time = self.time
+        self.max_accel = max(self.max_accel, thrust_accel)
+        self.max_altitude = max(self.max_altitude, self.altitude)
+        self.max_speed = max(self.max_speed, self.speed)
+
+    def _check_ground(self, log):
+        if self.vertical_speed > 0.0:
+            return
+        angle = math.atan2(self.pos.y, self.pos.x)
+        ground_r = R_EARTH + terrain_height(angle) + PAD_HEIGHT
+        if self.pos.length() >= ground_r - 0.25:
+            return
+
+        impact_speed = self.surface_velocity().length()
+        if impact_speed > 14.0:
+            self.destroyed = True
+            self.destroy_reason = "Impacted the surface at %.0f m/s" % impact_speed
+            log("VEHICLE LOST - SURFACE IMPACT")
+        else:
+            self.pos = safe_normalise(self.pos) * ground_r
+            self.vel = atmosphere_velocity(self.pos)
+            if not self.on_pad:
+                log("TOUCHDOWN")
+            self.on_pad = True
+
+    def _check_structure(self, log):
+        if self.dynamic_pressure > STRUCTURAL_Q_LIMIT:
+            self.destroyed = True
+            self.destroy_reason = ("Broke up at %.0f kPa dynamic pressure"
+                                  % (self.dynamic_pressure / 1000.0))
+            log("VEHICLE LOST - STRUCTURAL FAILURE")
+            return
+
+        # too much aoa in thick air and it rips apart
+        if self.dynamic_pressure > 30000.0:
+            air = self.surface_velocity()
+            air_angle = math.degrees(math.atan2(air.y, air.x))
+            drift = abs(wrap_angle(air_angle - self.heading))
+            if drift > 55.0:
+                self.destroyed = True
+                self.destroy_reason = "Lost control at %.0f degrees angle of attack" % drift
+                log("VEHICLE LOST - AERODYNAMIC BREAKUP")
+
+
+    def control_authority(self):
+        base = BASE_TURN_RATE + self.turn_bonus
+        return base / (1.0 + self.dynamic_pressure / 25000.0)
+
+    def apply_steering(self, control, dt):
+        if self.destroyed:
+            return
+        if control != 0.0:
+            self.heading += control * self.control_authority() * dt
+
+        #  the air pushes us prograde - that's the gravity turn, basically
+        air = self.vel
+        air_speed = air.length()
+        if self.dynamic_pressure > 200.0 and air_speed > 40.0:
+            target = math.degrees(math.atan2(air.y, air.x))
+            diff = wrap_angle(target - self.heading)
+            strength = clamp(self.dynamic_pressure / 20000.0, 0.0, 1.0) * 12.0
+            self.heading += clamp(diff, -strength * dt, strength * dt)
+
+        self.heading %= 360.0
+
+    def steer_towards(self, target_angle, dt, gain=2.5):
+        diff = wrap_angle(target_angle - self.heading)
+        rate = self.control_authority()
+        step = clamp(diff * gain, -rate, rate) * dt
+        if abs(step) > abs(diff):
+            step = diff
+        self.heading += step
+        self.heading %= 360.0
 
 
 #scratch check against the published ISA numbers, take this out later
