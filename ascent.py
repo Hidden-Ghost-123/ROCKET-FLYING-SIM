@@ -758,6 +758,69 @@ class Vehicle:
             stage.ignited = True
         return True
 
+
+    def _derivative(self, pos, vel, thrust_vec, mass):
+        """Returns (dPos/dt, dVel/dt) at the state it is handed."""
+        acc = gravity_accel(pos)
+
+        altitude = pos.length() - R_EARTH
+        temp, press, rho = atmosphere(altitude)
+        if rho > 0.0:
+            air_rel = vel - atmosphere_velocity(pos)
+            speed = air_rel.length()
+            if speed > 0.05:
+                mach = speed / speed_of_sound(temp)
+                c_d = drag_coefficient(mach) * self.drag_mult
+                drag = 0.5 * rho * speed * speed * c_d * self.area
+                acc -= air_rel * (drag / (speed * mass))
+
+        acc += thrust_vec / mass
+        return vel, acc
+
+    def step(self, dt, log):
+        if self.destroyed:
+            return
+
+        altitude = self.pos.length() - R_EARTH
+        temp, press, rho = atmosphere(altitude)
+        thrust, mdot = self.engine_output(press)
+
+        stage = self.active_stage()
+        if mdot > 0.0 and stage is not None:
+            burn = mdot * dt
+            if burn >= stage.fuel:
+                burn = stage.fuel
+                stage.fuel = 0.0
+                log("STAGE %d PROPELLANT DEPLETED" % (self.current + 1))
+            else:
+                stage.fuel -= burn
+
+        mass = max(self.total_mass(), 1.0)
+        thrust_vec = self.heading_vector() * thrust
+        self.current_thrust = thrust
+
+        #sit on the pad until thrust beats weight
+        if self.on_pad:
+            weight = mass * MU / (self.pos.length_squared())
+            if thrust > weight:
+                self.on_pad = False
+                log("LIFTOFF")
+            else:
+                self.vel = atmosphere_velocity(self.pos)
+                self._refresh_readouts(dt, 0.0)
+                self.time += dt
+                return
+
+        #plain euler, one derivative per step
+        _, acc = self._derivative(self.pos, self.vel, thrust_vec, mass)
+        self.vel = self.vel + acc * dt
+        self.pos = self.pos + self.vel * dt
+
+        self.time += dt
+        self._refresh_readouts(dt, thrust / mass)
+        self._check_ground(log)
+        self._check_structure(log)
+
     def _refresh_readouts(self, dt, thrust_accel):
         self.altitude = self.pos.length() - R_EARTH
         temp, press, rho = atmosphere(self.altitude)
@@ -863,5 +926,23 @@ def _atmosphere_check():
               % (alt, t, temp, p, press))
 
 
+#drop a mass from 200 km with no thrust and no air, the specific orbital
+#energy should not move
+def _energy_test():
+    vehicle = Vehicle(build_presets()[0])
+    vehicle.pos = pygame.math.Vector2(0.0, R_EARTH + 200000.0)
+    vehicle.vel = pygame.math.Vector2(7784.0, 0.0)
+    vehicle.on_pad = False
+    for stage in vehicle.stages:
+        stage.fuel = 0.0
+    start = orbital_state(vehicle.pos, vehicle.vel)["energy"]
+    for _ in range(3000):
+        vehicle.step(PHYS_DT, lambda text: None)
+    end = orbital_state(vehicle.pos, vehicle.vel)["energy"]
+    print("energy drift over 60 s: %.6f %%"
+          % (abs(end - start) / abs(start) * 100.0))
+
+
 if __name__ == "__main__":
     _atmosphere_check()
+    _energy_test()
