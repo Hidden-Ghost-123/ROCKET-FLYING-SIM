@@ -900,7 +900,8 @@ class Vehicle:
             self.heading += control * self.control_authority() * dt
 
         #  the air pushes us prograde - that's the gravity turn, basically
-        air = self.vel
+        #has to be airspeed not orbital speed, or it wobbles on the pad
+        air = self.surface_velocity()
         air_speed = air.length()
         if self.dynamic_pressure > 200.0 and air_speed > 40.0:
             target = math.degrees(math.atan2(air.y, air.x))
@@ -1034,17 +1035,13 @@ class Autopilot:
         up_angle = math.degrees(math.atan2(vehicle.pos.y, vehicle.pos.x))
         target_angle = up_angle - (90.0 - pitch)
 
-        # don't point more than 11 degrees off prograde while there is air
-        air = vehicle.vel
-        if air.length() > 100.0:
+        # stay near the airflow so we don't snap it chasing the pitch program
+        air = vehicle.surface_velocity()
+        if vehicle.dynamic_pressure > 6000.0 and air.length() > 100.0:
             air_angle = math.degrees(math.atan2(air.y, air.x))
-            offset = clamp(wrap_angle(target_angle - air_angle), -11.0, 11.0)
+            offset = clamp(wrap_angle(target_angle - air_angle), -12.0, 12.0)
             target_angle = air_angle + offset
 
-        #TEMP
-        print("t=%5.1f alt=%7.0f pitch=%6.1f target=%6.1f prograde=%6.1f"
-              % (vehicle.time, altitude, pitch, target_angle,
-                 vehicle.prograde_angle()))
         vehicle.steer_towards(target_angle, dt)
 
         # throttle down through max-q, smooth not a hard cut
