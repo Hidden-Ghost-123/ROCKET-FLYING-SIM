@@ -791,6 +791,9 @@ class Vehicle:
         if mdot > 0.0 and stage is not None:
             burn = mdot * dt
             if burn >= stage.fuel:
+                #ran dry mid-step, scale thrust by what we actually burned
+                if burn > 0:
+                    thrust *= stage.fuel / burn
                 burn = stage.fuel
                 stage.fuel = 0.0
                 log("STAGE %d PROPELLANT DEPLETED" % (self.current + 1))
@@ -1014,6 +1017,7 @@ class Autopilot:
             log("ORBIT INSERTION COMPLETE")
             return
 
+        holding = False
         if altitude < self.turn_start:
             pitch = 90.0
             self.status = "vertical climb"
@@ -1022,8 +1026,15 @@ class Autopilot:
             pitch = 90.0 * (1.0 - math.sqrt(progress))
             self.status = "gravity turn, pitch %.0f" % pitch
         else:
-            pitch = 0.0
-            self.status = "apoapsis reached, holding the nose flat"
+            #  aim ~40s short of apoapsis, pitch up if we're gaining on it, down if not
+            holding = True
+            remaining = time_to_apoapsis(vehicle.pos, vehicle.vel)
+            if remaining is None:
+                pitch = 0.0
+            else:
+                pitch = clamp((40.0 - remaining) * 1.1, -12.0, 25.0)
+            self.status = "insertion burn, %.0f km periapsis" % (
+                state["periapsis"] / 1000.0)
 
         #  keep some climb angle while there's still air, levelling off early just
         #wastes speed where drag can reach it
@@ -1051,6 +1062,13 @@ class Autopilot:
             self.status = "throttling through max-Q"
         else:
             vehicle.throttle = 1.0
+
+        #ease off if apoapsis runs away, pitch alone can't hold it
+        if holding and apoapsis > self.target_apoapsis * 1.05:
+            excess = (apoapsis - self.target_apoapsis * 1.05) / (
+                self.target_apoapsis * 0.18)
+            vehicle.throttle = clamp(vehicle.throttle * (1.0 - excess),
+                                     0.06, 1.0)
 
         # don't pull silly g near burnout, the payload won't like it
         if vehicle.accel > self.g_limit * G0:
