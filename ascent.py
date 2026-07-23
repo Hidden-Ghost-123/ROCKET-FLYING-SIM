@@ -35,6 +35,7 @@ LAUNCH_LAT_FACTOR = math.cos(math.radians(28.5))
 #tuning knobs
 BASE_TURN_RATE = 22.0           # deg/s with no aero
 STRUCTURAL_Q_LIMIT = 92000.0    # Pa of q before it snaps
+TELEMETRY_INTERVAL = 0.25       # seconds between samples
 PAD_HEIGHT = 3.0                # pad holds us off the dirt
 
 
@@ -917,6 +918,144 @@ class Vehicle:
             step = diff
         self.heading += step
         self.heading %= 360.0
+
+
+class Telemetry:
+    def __init__(self):
+        self.rows = []
+        self.events = []
+        self._next_sample = 0.0
+
+    def event(self, time_s, text):
+        self.events.append((time_s, text))
+
+    def maybe_sample(self, vehicle):
+        if vehicle.time < self._next_sample:
+            return
+        self._next_sample = vehicle.time + TELEMETRY_INTERVAL
+        self.rows.append({
+            "t": vehicle.time,
+            "alt": vehicle.altitude,
+            "speed": vehicle.speed,
+            "vspeed": vehicle.vertical_speed,
+            "mass": vehicle.total_mass(),
+            "q": vehicle.dynamic_pressure,
+            "accel": vehicle.accel,
+            "thrust": vehicle.current_thrust,
+            "mach": vehicle.mach,
+            "pitch": vehicle.pitch_above_horizon(),
+        })
+
+    def series(self, key):
+        return [row[key] for row in self.rows]
+
+
+class Autopilot:
+    """A basic ascent guidance programme. It flies a gravity turn, throttles
+    back through max-Q, coasts to apoapsis and then circularises."""
+
+    OFF = "OFF"
+    ASCENT = "ASCENT"
+    PROGRADE = "PROGRADE"
+    CIRCULARISE = "CIRCULARISE"
+
+    def __init__(self):
+        self.mode = self.OFF
+        self.target_apoapsis = 200000.0
+        self.turn_start = 500.0
+        self.turn_end = 45000.0
+        self.autostage = True
+        self.g_limit = 3.8
+        self.status = "disengaged"
+
+    def cycle_mode(self):
+        order = [self.OFF, self.ASCENT, self.PROGRADE, self.CIRCULARISE]
+        index = order.index(self.mode)
+        self.mode = order[(index + 1) % len(order)]
+
+    def adjust_target(self, delta):
+        self.target_apoapsis = clamp(self.target_apoapsis + delta,
+                                     90000.0, 2000000.0)
+
+    def update(self, vehicle, dt, log):
+        if self.mode == self.OFF or vehicle.destroyed:
+            self.status = "disengaged"
+            return
+
+        if self.autostage:
+            stage = vehicle.active_stage()
+            if (stage is not None and stage.has_engine and stage.fuel <= 0.0
+                    and vehicle.stages_left() > 1 and not vehicle.on_pad):
+                if vehicle.do_staging():
+                    log("AUTO STAGE %d" % (vehicle.current + 1))
+
+        state = orbital_state(vehicle.pos, vehicle.vel)
+
+        if self.mode == self.ASCENT:
+            self._fly_ascent(vehicle, dt, state, log)
+        elif self.mode == self.PROGRADE:
+            self.status = "holding prograde"
+            vehicle.steer_towards(vehicle.prograde_angle(), dt)
+        elif self.mode == self.CIRCULARISE:
+            self._circularise(vehicle, dt, state, log)
+
+    def _fly_ascent(self, vehicle, dt, state, log):
+        """Three phases: straight up off the pad, a gravity turn tied to how
+        far along the apoapsis is, then an insertion burn that sits just below
+        apoapsis until the periapsis climbs up to meet it."""
+        altitude = vehicle.altitude
+        apoapsis = state["apoapsis"]
+
+        if state["closed"] and state["periapsis"] >= 140000.0:
+            vehicle.throttle = 0.0
+            self.mode = self.OFF
+            self.status = "orbit achieved"
+            log("ORBIT INSERTION COMPLETE")
+            return
+
+        if altitude < self.turn_start:
+            pitch = 90.0
+            self.status = "vertical climb"
+        elif apoapsis < self.target_apoapsis:
+            progress = clamp(apoapsis / self.target_apoapsis, 0.0, 1.0)
+            pitch = 90.0 * (1.0 - math.sqrt(progress))
+            self.status = "gravity turn, pitch %.0f" % pitch
+        else:
+            pitch = 0.0
+            self.status = "apoapsis reached, holding the nose flat"
+
+        #  keep some climb angle while there's still air, levelling off early just
+        #wastes speed where drag can reach it
+        if altitude < 45000.0:
+            pitch = max(pitch, 5.0 + 30.0 * (1.0 - altitude / 45000.0))
+        elif vehicle.dynamic_pressure > 4000.0:
+            pitch = max(pitch, 0.0)
+
+        up_angle = math.degrees(math.atan2(vehicle.pos.y, vehicle.pos.x))
+        target_angle = up_angle - (90.0 - pitch)
+
+        # don't point more than 11 degrees off prograde while there is air
+        air = vehicle.vel
+        if air.length() > 100.0:
+            air_angle = math.degrees(math.atan2(air.y, air.x))
+            offset = clamp(wrap_angle(target_angle - air_angle), -11.0, 11.0)
+            target_angle = air_angle + offset
+
+        vehicle.steer_towards(target_angle, dt)
+
+        # throttle down through max-q, smooth not a hard cut
+        q = vehicle.dynamic_pressure
+        if q > 24000.0:
+            vehicle.throttle = clamp(1.0 - (q - 24000.0) / 26000.0, 0.30, 1.0)
+            self.status = "throttling through max-Q"
+        else:
+            vehicle.throttle = 1.0
+
+        # don't pull silly g near burnout, the payload won't like it
+        if vehicle.accel > self.g_limit * G0:
+            trim = (self.g_limit * G0) / vehicle.accel
+            vehicle.throttle = clamp(vehicle.throttle * trim, 0.25, 1.0)
+            self.status = "acceleration limited"
 
 
 #scratch check against the published ISA numbers, take this out later
