@@ -1041,6 +1041,10 @@ class Autopilot:
             offset = clamp(wrap_angle(target_angle - air_angle), -11.0, 11.0)
             target_angle = air_angle + offset
 
+        #TEMP
+        print("t=%5.1f alt=%7.0f pitch=%6.1f target=%6.1f prograde=%6.1f"
+              % (vehicle.time, altitude, pitch, target_angle,
+                 vehicle.prograde_angle()))
         vehicle.steer_towards(target_angle, dt)
 
         # throttle down through max-q, smooth not a hard cut
