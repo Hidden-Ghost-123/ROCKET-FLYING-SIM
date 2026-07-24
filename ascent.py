@@ -1236,11 +1236,20 @@ FONTS = {}
 
 
 def init_fonts():
-    FONTS["tiny"] = pygame.font.SysFont("consolas", 12)
-    FONTS["small"] = pygame.font.SysFont("consolas", 14)
-    FONTS["body"] = pygame.font.SysFont("consolas", 16)
-    FONTS["big"] = pygame.font.SysFont("consolas", 22, bold=True)
-    FONTS["huge"] = pygame.font.SysFont("consolas", 40, bold=True)
+    """Try for a monospaced system font, fall back to the bundled default."""
+    candidates = "consolas,dejavusansmono,liberationmono,couriernew,monospace"
+    try:
+        FONTS["tiny"] = pygame.font.SysFont(candidates, 12)
+        FONTS["small"] = pygame.font.SysFont(candidates, 14)
+        FONTS["body"] = pygame.font.SysFont(candidates, 16)
+        FONTS["big"] = pygame.font.SysFont(candidates, 22, bold=True)
+        FONTS["huge"] = pygame.font.SysFont(candidates, 40, bold=True)
+    except Exception:
+        FONTS["tiny"] = pygame.font.Font(None, 14)
+        FONTS["small"] = pygame.font.Font(None, 16)
+        FONTS["body"] = pygame.font.Font(None, 18)
+        FONTS["big"] = pygame.font.Font(None, 26)
+        FONTS["huge"] = pygame.font.Font(None, 46)
 
 
 def draw_text(surface, text, pos, font="body", color=C_TEXT, align="left"):
@@ -1482,6 +1491,455 @@ class MenuScene(Scene):
                      fmt_distance(records["max_altitude"]), C_TEXT, 360)
         draw_readout(surface, rec_panel.x + 14, rec_panel.y + 72, "Orbits achieved",
                      str(records["orbits"]), C_TEXT, 360)
+
+
+class VABScene(Scene):
+    LIST_RECT = pygame.Rect(12, 108, 330, SCREEN_H - 172)
+    VIEW_RECT = pygame.Rect(354, 64, 576, SCREEN_H - 128)
+    INFO_RECT = pygame.Rect(942, 64, 326, SCREEN_H - 128)
+
+    def __init__(self, app):
+        Scene.__init__(self, app)
+        self.category = "engine"
+        self.scroll = 0
+        self.selected_stage = 0
+        self.hover_part = None
+        self.message = ""
+        self.message_timer = 0.0
+        self.modal = None
+        self.rename_buffer = ""
+
+        self.tab_buttons = []
+        for i, cat in enumerate(CATEGORIES):
+            rect = (12 + i * 83, 70, 79, 30)
+            self.tab_buttons.append(
+                Button(rect, CATEGORY_LABELS[cat][:7],
+                       lambda c=cat: self.set_category(c)))
+
+        self.buttons = [
+            Button((SCREEN_W - 132, 12, 120, 30), "LAUNCH >",
+                   self.launch, pygame.K_RETURN, tone=C_GREEN),
+            Button((SCREEN_W - 262, 12, 120, 30), "SAVE", self.save_design,
+                   pygame.K_s),
+            Button((SCREEN_W - 392, 12, 120, 30), "LOAD", self.open_load,
+                   pygame.K_o),
+            Button((SCREEN_W - 522, 12, 120, 30), "RENAME", self.open_rename,
+                   pygame.K_n),
+            Button((SCREEN_W - 652, 12, 120, 30), "MENU",
+                   lambda: app.set_scene(MenuScene(app)), pygame.K_ESCAPE),
+        ]
+        self.buttons.extend(self.tab_buttons)
+
+        info = self.INFO_RECT
+        bottom = info.bottom - 132
+        self.buttons.extend([
+            Button((info.x + 10, bottom, 100, 28), "+ STAGE", self.add_stage),
+            Button((info.x + 118, bottom, 100, 28), "- STAGE", self.drop_stage),
+            Button((info.x + 226, bottom, 90, 28), "CLEAR", self.clear_design,
+                   tone=C_RED),
+            Button((info.x + 10, bottom + 34, 150, 28), "REMOVE PART",
+                   self.remove_part, pygame.K_BACKSPACE),
+            Button((info.x + 168, bottom + 34, 148, 28), "PRESETS",
+                   self.open_presets),
+        ])
+
+
+    def notify(self, text):
+        self.message = text
+        self.message_timer = 3.0
+
+    def set_category(self, cat):
+        self.category = cat
+        self.scroll = 0
+
+    def design(self):
+        return self.app.design
+
+    def add_stage(self):
+        self.design().add_stage()
+        self.selected_stage = len(self.design().stages) - 1
+
+    def drop_stage(self):
+        self.design().remove_stage(self.selected_stage)
+        self.selected_stage = min(self.selected_stage,
+                                  len(self.design().stages) - 1)
+
+    def clear_design(self):
+        self.design().clear()
+        self.selected_stage = 0
+        self.notify("Vehicle cleared")
+
+    def remove_part(self):
+        self.design().remove_last(self.selected_stage)
+
+    def save_design(self):
+        self.app.data.store_design(self.design())
+        self.notify("Saved '%s'" % self.design().name)
+
+    def open_load(self):
+        self.modal = "load"
+
+    def open_presets(self):
+        self.modal = "presets"
+
+    def open_rename(self):
+        self.modal = "rename"
+        self.rename_buffer = self.design().name
+
+    def launch(self):
+        problems = self.design().problems()
+        if problems:
+            self.notify(problems[0])
+            return
+        self.app.set_scene(FlightScene(self.app, self.design()))
+
+
+    def handle(self, event):
+        if self.modal:
+            self.handle_modal(event)
+            return
+
+        if event.type == pygame.MOUSEWHEEL:
+            if self.LIST_RECT.collidepoint(pygame.mouse.get_pos()):
+                self.scroll = max(0, self.scroll - event.y * 30)
+            return
+
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.LIST_RECT.collidepoint(event.pos):
+                part = self.part_at(event.pos)
+                if part:
+                    self.design().add_part(self.selected_stage, part.key)
+                    return
+            stage = self.stage_row_at(event.pos)
+            if stage is not None:
+                self.selected_stage = stage
+                return
+
+        if event.type == pygame.MOUSEMOTION:
+            self.hover_part = self.part_at(event.pos)
+
+        if event.type == pygame.KEYDOWN:
+            if pygame.K_1 <= event.key <= pygame.K_9:
+                index = event.key - pygame.K_1
+                if index < len(self.design().stages):
+                    self.selected_stage = index
+                return
+
+        Scene.handle(self, event)
+
+    def handle_modal(self, event):
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            self.modal = None
+            return
+
+        if self.modal == "rename":
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_RETURN:
+                    if self.rename_buffer.strip():
+                        self.design().name = self.rename_buffer.strip()
+                    self.modal = None
+                elif event.key == pygame.K_BACKSPACE:
+                    self.rename_buffer = self.rename_buffer[:-1]
+                elif event.unicode and 32 <= ord(event.unicode[0]) < 127:
+                    if len(self.rename_buffer) < 28:
+                        self.rename_buffer += event.unicode
+            return
+
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for rect, design in self.modal_options():
+                if rect.collidepoint(event.pos):
+                    self.app.design = design.copy()
+                    self.selected_stage = 0
+                    self.modal = None
+                    self.notify("Loaded '%s'" % design.name)
+                    return
+
+    def modal_options(self):
+        source = self.app.presets if self.modal == "presets" else self.app.data.designs
+        options = []
+        for index, design in enumerate(source):
+            rect = pygame.Rect(SCREEN_W // 2 - 220, 220 + index * 46, 440, 40)
+            options.append((rect, design))
+        return options
+
+
+    def visible_parts(self):
+        return [p for p in PART_LIST if p.category == self.category]
+
+    def part_at(self, pos):
+        if not self.LIST_RECT.collidepoint(pos):
+            return None
+        rel_y = pos[1] - self.LIST_RECT.y - 8
+        index = int(rel_y // 58)
+        parts = self.visible_parts()
+        if 0 <= index < len(parts) and rel_y >= 0:
+            return parts[index]
+        return None
+
+    def stage_row_at(self, pos):
+        for index in range(len(self.design().stages)):
+            rect = self.stage_row_rect(index)
+            if rect.collidepoint(pos):
+                return index
+        return None
+
+    def stage_row_rect(self, index):
+        return pygame.Rect(self.INFO_RECT.x + 10,
+                           self.INFO_RECT.y + 250 + index * 34, 306, 30)
+
+    def update(self, dt):
+        if self.message_timer > 0:
+            self.message_timer -= dt
+            if self.message_timer <= 0:
+                self.message = ""
+
+
+    def draw(self, surface):
+        surface.fill(C_BG)
+        design = self.design()
+
+        header = pygame.Rect(0, 0, SCREEN_W, 54)
+        pygame.draw.rect(surface, C_PANEL, header)
+        pygame.draw.line(surface, C_BORDER, (0, 54), (SCREEN_W, 54))
+        draw_text(surface, "ASSEMBLY BAY", (14, 8), "big", C_ACCENT)
+        draw_text(surface, design.name, (14, 32), "small", C_DIM)
+
+        self.draw_part_list(surface)
+        self.draw_rocket_preview(surface)
+        self.draw_info_panel(surface)
+
+        for button in self.buttons:
+            button.draw(surface)
+
+        if self.message:
+            draw_text(surface, self.message, (SCREEN_W // 2, SCREEN_H - 30),
+                      "small", C_AMBER, align="center")
+
+        if self.modal:
+            self.draw_modal(surface)
+
+    def draw_part_list(self, surface):
+        rect = self.LIST_RECT
+        draw_panel(surface, rect)
+        for i, cat in enumerate(CATEGORIES):
+            if cat == self.category:
+                highlight = pygame.Rect(12 + i * 83, 70, 79, 30)
+                pygame.draw.rect(surface, (34, 52, 70), highlight, border_radius=3)
+                pygame.draw.rect(surface, C_ACCENT, highlight, 1, border_radius=3)
+
+        clip = surface.get_clip()
+        surface.set_clip(rect)
+        y = rect.y + 8 - self.scroll
+        for part in self.visible_parts():
+            row = pygame.Rect(rect.x + 6, y, rect.width - 12, 52)
+            if row.bottom > rect.y and row.y < rect.bottom:
+                hovered = row.collidepoint(pygame.mouse.get_pos())
+                pygame.draw.rect(surface, (30, 40, 54) if hovered else C_PANEL_LIGHT,
+                                 row, border_radius=3)
+                pygame.draw.rect(surface, C_ACCENT if hovered else C_BORDER,
+                                 row, 1, border_radius=3)
+                draw_text(surface, part.name, (row.x + 8, row.y + 5), "small", C_TEXT)
+                if part.category == "engine":
+                    detail = "%s  Isp %.0f/%.0f s" % (fmt_force(part.thrust),
+                                                      part.isp_sl, part.isp_vac)
+                elif part.fuel > 0:
+                    detail = "%s dry + %s fuel" % (fmt_mass(part.mass),
+                                                   fmt_mass(part.fuel))
+                else:
+                    detail = "%s" % fmt_mass(part.mass)
+                draw_text(surface, detail, (row.x + 8, row.y + 24), "tiny", C_DIM)
+                if part.fuel > 0 and part.category == "engine":
+                    draw_text(surface, "SOLID", (row.right - 8, row.y + 5),
+                              "tiny", C_AMBER, align="right")
+            y += 58
+        surface.set_clip(clip)
+
+        if self.hover_part:
+            tip = pygame.Rect(12, SCREEN_H - 58, 330, 46)
+            draw_panel(surface, tip, fill=C_PANEL_LIGHT)
+            draw_text(surface, self.hover_part.desc, (tip.x + 8, tip.y + 8),
+                      "tiny", C_TEXT)
+            draw_text(surface, "click to add to selected stage",
+                      (tip.x + 8, tip.y + 26), "tiny", C_DIM)
+
+    def draw_rocket_preview(self, surface):
+        view = self.VIEW_RECT
+        draw_panel(surface, view, "VEHICLE")
+        design = self.design()
+        parts_present = design.all_parts()
+        if not parts_present:
+            draw_text(surface, "no parts fitted", (view.centerx, view.centery),
+                      "body", C_DIM, align="center")
+            return
+
+        total_length = design.total_length()
+        scale = min((view.height - 80) / total_length, 9.0)
+        h_scale = min(scale * 1.7, (view.width * 0.34) / design.max_diameter())
+        centre_x = view.centerx + 20
+        y = view.bottom - 34
+
+        for stage_index, stage in enumerate(design.stages):
+            colour = STAGE_COLORS[stage_index % len(STAGE_COLORS)]
+            stage_bottom = y
+            for key in stage:
+                part = CATALOGUE.get(key)
+                if part is None:
+                    continue
+                height = max(part.length * scale, 4)
+                width = max(part.diameter * h_scale, 8)
+                rect = pygame.Rect(int(centre_x - width / 2), int(y - height),
+                                   int(width), int(height))
+                self.draw_part_shape(surface, rect, part, colour)
+                y -= height
+
+            if stage:
+                bracket_x = centre_x - (design.max_diameter() * h_scale) / 2 - 26
+                selected = stage_index == self.selected_stage
+                line_col = C_ACCENT if selected else C_BORDER
+                pygame.draw.line(surface, line_col, (bracket_x, y + 2),
+                                 (bracket_x, stage_bottom - 2), 2)
+                pygame.draw.line(surface, line_col, (bracket_x, y + 2),
+                                 (bracket_x + 8, y + 2), 2)
+                pygame.draw.line(surface, line_col, (bracket_x, stage_bottom - 2),
+                                 (bracket_x + 8, stage_bottom - 2), 2)
+                label_y = (y + stage_bottom) / 2 - 8
+                draw_text(surface, "S%d" % (stage_index + 1),
+                          (bracket_x - 8, label_y), "small",
+                          C_ACCENT if selected else C_DIM, align="right")
+
+        draw_text(surface, "height %.1f m" % total_length,
+                  (view.x + 12, view.bottom - 26), "tiny", C_DIM)
+        draw_text(surface, "selected: stage %d" % (self.selected_stage + 1),
+                  (view.right - 12, view.bottom - 26), "tiny", C_ACCENT,
+                  align="right")
+
+    def draw_part_shape(self, surface, rect, part, colour):
+        if part.category == "engine":
+            top_w = rect.width * 0.55
+            points = [
+                (rect.centerx - top_w / 2, rect.top),
+                (rect.centerx + top_w / 2, rect.top),
+                (rect.right, rect.bottom),
+                (rect.left, rect.bottom),
+            ]
+            pygame.draw.polygon(surface, (78, 84, 96), points)
+            pygame.draw.polygon(surface, (140, 148, 162), points, 1)
+        elif part.category == "payload":
+            pygame.draw.rect(surface, (108, 132, 168), rect)
+            pygame.draw.rect(surface, C_ACCENT, rect, 1)
+        elif part.category == "utility" and part.key == "util_fairing":
+            points = [(rect.centerx, rect.top),
+                      (rect.right, rect.bottom),
+                      (rect.left, rect.bottom)]
+            pygame.draw.polygon(surface, (196, 202, 212), points)
+            pygame.draw.polygon(surface, (120, 130, 145), points, 1)
+        elif part.category == "utility":
+            pygame.draw.rect(surface, (86, 96, 112), rect)
+            pygame.draw.rect(surface, (130, 142, 158), rect, 1)
+        else:
+            pygame.draw.rect(surface, colour, rect)
+            pygame.draw.rect(surface, (60, 70, 84), rect, 1)
+            bands = max(int(rect.height / 26), 1)
+            for i in range(1, bands):
+                band_y = rect.top + (rect.height / bands) * i
+                pygame.draw.line(surface, (80, 90, 104),
+                                 (rect.left, band_y), (rect.right, band_y))
+
+    def draw_info_panel(self, surface):
+        rect = self.INFO_RECT
+        draw_panel(surface, rect, "VEHICLE SUMMARY")
+        design = self.design()
+        x = rect.x + 12
+        y = rect.y + 34
+
+        twr = design.liftoff_twr()
+        twr_col = C_GREEN if twr >= 1.2 else (C_AMBER if twr >= 1.0 else C_RED)
+
+        draw_readout(surface, x, y, "Total mass", fmt_mass(design.total_mass()),
+                     C_TEXT, 296)
+        draw_readout(surface, x, y + 20, "Payload",
+                     fmt_mass(design.payload_mass()), C_TEXT, 296)
+        draw_readout(surface, x, y + 40, "Height",
+                     "%.1f m" % design.total_length(), C_TEXT, 296)
+        draw_readout(surface, x, y + 60, "Max diameter",
+                     "%.1f m" % design.max_diameter(), C_TEXT, 296)
+        draw_readout(surface, x, y + 80, "Liftoff TWR", "%.2f" % twr, twr_col, 296)
+        draw_readout(surface, x, y + 100, "Total delta-v",
+                     "%.0f m/s" % design.total_delta_v(), C_ACCENT, 296)
+        draw_readout(surface, x, y + 120, "Needed for orbit", "~9400 m/s",
+                     C_DIM, 296)
+
+        bar = pygame.Rect(x, y + 146, 296, 10)
+        draw_bar(surface, bar, design.total_delta_v() / 9400.0, C_ACCENT)
+
+        draw_text(surface, "STAGES", (x, y + 168), "small", C_DIM)
+        for index in range(len(design.stages)):
+            row = self.stage_row_rect(index)
+            selected = index == self.selected_stage
+            pygame.draw.rect(surface, (32, 44, 60) if selected else C_PANEL_LIGHT,
+                             row, border_radius=3)
+            pygame.draw.rect(surface, C_ACCENT if selected else C_BORDER,
+                             row, 1, border_radius=3)
+            draw_text(surface, "S%d" % (index + 1), (row.x + 8, row.y + 7),
+                      "small", C_ACCENT if selected else C_TEXT)
+            draw_text(surface, "%.0f m/s" % design.stage_delta_v(index),
+                      (row.x + 44, row.y + 7), "small", C_TEXT)
+            draw_text(surface, "TWR %.2f" % design.stage_twr_vac(index),
+                      (row.x + 130, row.y + 7), "small", C_DIM)
+            draw_text(surface, "%d parts" % len(design.stages[index]),
+                      (row.right - 8, row.y + 7), "small", C_DIM, align="right")
+
+        problems = design.problems()
+        py = rect.bottom - 58
+        if problems:
+            draw_text(surface, problems[0], (x, py), "tiny", C_RED)
+            if len(problems) > 1:
+                draw_text(surface, "+%d more issue(s)" % (len(problems) - 1),
+                          (x, py + 16), "tiny", C_RED)
+        else:
+            draw_text(surface, "Vehicle cleared for launch.", (x, py),
+                      "tiny", C_GREEN)
+
+    def draw_modal(self, surface):
+        overlay = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
+        overlay.fill((6, 9, 13, 210))
+        surface.blit(overlay, (0, 0))
+
+        if self.modal == "rename":
+            box = pygame.Rect(SCREEN_W // 2 - 220, 300, 440, 120)
+            draw_panel(surface, box, "RENAME VEHICLE")
+            field = pygame.Rect(box.x + 20, box.y + 46, 400, 34)
+            pygame.draw.rect(surface, (12, 17, 24), field)
+            pygame.draw.rect(surface, C_ACCENT, field, 1)
+            caret = "_" if int(pygame.time.get_ticks() / 400) % 2 == 0 else " "
+            draw_text(surface, self.rename_buffer + caret,
+                      (field.x + 8, field.y + 8), "body", C_TEXT)
+            draw_text(surface, "enter to confirm, escape to cancel",
+                      (box.centerx, box.bottom - 24), "tiny", C_DIM,
+                      align="center")
+            return
+
+        title = "PRESET VEHICLES" if self.modal == "presets" else "SAVED VEHICLES"
+        draw_text(surface, title, (SCREEN_W // 2, 170), "big", C_ACCENT,
+                  align="center")
+        options = self.modal_options()
+        if not options:
+            draw_text(surface, "nothing saved yet", (SCREEN_W // 2, 230),
+                      "body", C_DIM, align="center")
+        for rect, design in options:
+            hovered = rect.collidepoint(pygame.mouse.get_pos())
+            pygame.draw.rect(surface, (30, 42, 58) if hovered else C_PANEL,
+                             rect, border_radius=3)
+            pygame.draw.rect(surface, C_ACCENT if hovered else C_BORDER,
+                             rect, 1, border_radius=3)
+            draw_text(surface, design.name, (rect.x + 12, rect.y + 11),
+                      "small", C_TEXT)
+            draw_text(surface, "%s  %.0f m/s" % (fmt_mass(design.total_mass()),
+                                                 design.total_delta_v()),
+                      (rect.right - 12, rect.y + 11), "small", C_DIM,
+                      align="right")
+        draw_text(surface, "escape to close", (SCREEN_W // 2, SCREEN_H - 80),
+                  "tiny", C_DIM, align="center")
 
 
 def main():
