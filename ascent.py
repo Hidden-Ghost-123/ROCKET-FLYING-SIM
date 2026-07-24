@@ -1669,7 +1669,7 @@ class VABScene(Scene):
     def part_at(self, pos):
         if not self.LIST_RECT.collidepoint(pos):
             return None
-        rel_y = pos[1] - self.LIST_RECT.y - 8
+        rel_y = pos[1] - self.LIST_RECT.y - 8 + self.scroll
         index = int(rel_y // 58)
         parts = self.visible_parts()
         if 0 <= index < len(parts) and rel_y >= 0:
