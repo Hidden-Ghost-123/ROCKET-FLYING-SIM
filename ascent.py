@@ -10,9 +10,18 @@ import json
 
 
 import math
+import os
+import random
+
+import sys
 from dataclasses import dataclass
 
 import pygame
+
+
+SCREEN_W = 1280
+SCREEN_H = 760
+FPS = 60
 
 PHYS_DT = 0.02          # fixed physics step (s)
 
@@ -37,6 +46,28 @@ BASE_TURN_RATE = 22.0           # deg/s with no aero
 STRUCTURAL_Q_LIMIT = 92000.0    # Pa of q before it snaps
 TELEMETRY_INTERVAL = 0.25       # seconds between samples
 PAD_HEIGHT = 3.0                # pad holds us off the dirt
+
+
+C_BG = (11, 15, 20)
+C_PANEL = (18, 24, 33)
+C_PANEL_LIGHT = (27, 35, 47)
+C_BORDER = (48, 62, 80)
+C_TEXT = (213, 222, 232)
+C_DIM = (110, 126, 145)
+C_ACCENT = (79, 214, 255)
+C_AMBER = (255, 180, 84)
+C_GREEN = (111, 211, 111)
+C_RED = (255, 92, 92)
+C_PURPLE = (177, 143, 255)
+C_WHITE = (240, 245, 250)
+
+STAGE_COLORS = [
+    (198, 205, 214),
+    (150, 168, 188),
+    (120, 140, 165),
+    (98, 116, 140),
+    (80, 96, 118),
+]
 
 
 def clamp(value, low, high):
@@ -70,6 +101,25 @@ def safe_normalise(vec):
     if vec.length_squared() < 1e-12:
         return pygame.math.Vector2(0.0, 1.0)
     return vec.normalize()
+
+
+def fmt_time(seconds):
+    if seconds < 0:
+        seconds = 0
+    hours = int(seconds // 3600)
+    minutes = int((seconds % 3600) // 60)
+    secs = seconds % 60
+    if hours:
+        return "%d:%02d:%04.1f" % (hours, minutes, secs)
+    return "%02d:%04.1f" % (minutes, secs)
+
+
+def fmt_distance(metres):
+    if abs(metres) >= 1e9:
+        return "%.2f Gm" % (metres / 1e9)
+    if abs(metres) >= 1000.0:
+        return "%.1f km" % (metres / 1000.0)
+    return "%.0f m" % metres
 
 
 def fmt_mass(kg):
@@ -1077,38 +1127,368 @@ class Autopilot:
             self.status = "acceleration limited"
 
 
-#scratch check against the published ISA numbers, take this out later
-def _atmosphere_check():
-    published = [
-        (0, 288.15, 101325.0),
-        (11000, 216.65, 22632.1),
-        (20000, 216.65, 5474.9),
-        (32000, 228.65, 868.02),
-        (47000, 270.65, 110.91),
-    ]
-    for alt, temp, press in published:
-        t, p, d = atmosphere(alt)
-        print("%6d m   T %7.2f (%7.2f)   P %10.3f (%10.3f)"
-              % (alt, t, temp, p, press))
+OBJECTIVES = [
+    ("first_flight", "First Flight", "Get a vehicle off the pad."),
+    ("karman", "Karman Line", "Reach 100 km altitude."),
+    ("orbit", "Orbital Insertion", "Periapsis above 140 km."),
+    ("high_orbit", "High Orbit", "Apoapsis above 1000 km."),
+    ("crewed", "Crew Aboard", "Put a crew capsule into a stable orbit."),
+    ("escape", "Escape Velocity", "Leave a closed orbit entirely."),
+    ("clean", "Flown Clean", "Reach orbit with over 800 m/s still in the tanks."),
+    ("gentle", "Gentle Ride", "Reach orbit without ever exceeding 4 g."),
+]
+
+OBJECTIVE_LOOKUP = {}
+for _key, _title, _desc in OBJECTIVES:
+    OBJECTIVE_LOOKUP[_key] = (_title, _desc)
 
 
-#drop a mass from 200 km with no thrust and no air, the specific orbital
-#energy should not move
-def _energy_test():
-    vehicle = Vehicle(build_presets()[0])
-    vehicle.pos = pygame.math.Vector2(0.0, R_EARTH + 200000.0)
-    vehicle.vel = pygame.math.Vector2(7784.0, 0.0)
-    vehicle.on_pad = False
-    for stage in vehicle.stages:
-        stage.fuel = 0.0
-    start = orbital_state(vehicle.pos, vehicle.vel)["energy"]
-    for _ in range(3000):
-        vehicle.step(PHYS_DT, lambda text: None)
-    end = orbital_state(vehicle.pos, vehicle.vel)["energy"]
-    print("energy drift over 60 s: %.6f %%"
-          % (abs(end - start) / abs(start) * 100.0))
+class GameData:
+    """Saved designs, records and completed objectives."""
+
+    def __init__(self):
+        self.designs = []
+        self.completed = set()
+        self.records = {
+            "max_altitude": 0.0,
+            "max_speed": 0.0,
+            "flights": 0,
+            "orbits": 0,
+        }
+
+    def load(self):
+        if not os.path.exists(SAVE_FILE):
+            return
+        try:
+            with open(SAVE_FILE, "r") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            print("Could not read %s, starting fresh." % SAVE_FILE)
+            return
+
+        self.designs = [Design.from_dict(d) for d in data.get("designs", [])]
+        self.completed = set(data.get("completed", []))
+        stored = data.get("records", {})
+        for key in self.records:
+            if key in stored:
+                self.records[key] = stored[key]
+
+    def save(self):
+        data = {
+            "designs": [d.to_dict() for d in self.designs],
+            "completed": sorted(self.completed),
+            "records": self.records,
+        }
+        try:
+            with open(SAVE_FILE, "w") as handle:
+                json.dump(data, handle, indent=2)
+        except OSError as err:
+            print("Could not write save file: %s" % err)
+
+    def store_design(self, design):
+        for i, existing in enumerate(self.designs):
+            if existing.name == design.name:
+                self.designs[i] = design.copy()
+                self.save()
+                return
+        self.designs.append(design.copy())
+        self.save()
+
+    def note_flight(self, vehicle, achieved):
+        self.records["flights"] += 1
+        self.records["max_altitude"] = max(self.records["max_altitude"],
+                                           vehicle.max_altitude)
+        self.records["max_speed"] = max(self.records["max_speed"],
+                                        vehicle.max_speed)
+        if "orbit" in achieved:
+            self.records["orbits"] += 1
+        self.completed |= set(achieved)
+        self.save()
+
+
+def evaluate_objectives(vehicle):
+    """Work out which objectives this flight satisfied."""
+    done = set()
+    if not vehicle.on_pad or vehicle.max_altitude > 50.0:
+        done.add("first_flight")
+    if vehicle.max_altitude >= KARMAN_LINE:
+        done.add("karman")
+
+    state = orbital_state(vehicle.pos, vehicle.vel)
+    in_orbit = state["closed"] and state["periapsis"] >= ATMO_TOP and not vehicle.destroyed
+
+    if in_orbit:
+        done.add("orbit")
+        if state["apoapsis"] >= 1000000.0:
+            done.add("high_orbit")
+        if any(p.key == "pay_crew" for p in vehicle.design.all_parts()):
+            done.add("crewed")
+        if vehicle.remaining_delta_v() > 800.0:
+            done.add("clean")
+        if vehicle.max_accel < 4.0 * G0:
+            done.add("gentle")
+    if not state["closed"] and vehicle.altitude > ATMO_TOP and not vehicle.destroyed:
+        done.add("escape")
+    return done
+
+
+FONTS = {}
+
+
+def init_fonts():
+    FONTS["tiny"] = pygame.font.SysFont("consolas", 12)
+    FONTS["small"] = pygame.font.SysFont("consolas", 14)
+    FONTS["body"] = pygame.font.SysFont("consolas", 16)
+    FONTS["big"] = pygame.font.SysFont("consolas", 22, bold=True)
+    FONTS["huge"] = pygame.font.SysFont("consolas", 40, bold=True)
+
+
+def draw_text(surface, text, pos, font="body", color=C_TEXT, align="left"):
+    image = FONTS[font].render(str(text), True, color)
+    rect = image.get_rect()
+    if align == "left":
+        rect.topleft = pos
+    elif align == "right":
+        rect.topright = pos
+    elif align == "center":
+        rect.midtop = pos
+    surface.blit(image, rect)
+    return rect
+
+
+def draw_panel(surface, rect, title=None, fill=C_PANEL):
+    pygame.draw.rect(surface, fill, rect, border_radius=4)
+    pygame.draw.rect(surface, C_BORDER, rect, 1, border_radius=4)
+    if title:
+        draw_text(surface, title, (rect.x + 10, rect.y + 7), "small", C_DIM)
+
+
+def draw_bar(surface, rect, fraction, color, background=(30, 38, 50)):
+    pygame.draw.rect(surface, background, rect)
+    width = int(rect.width * clamp(fraction, 0.0, 1.0))
+    if width > 0:
+        pygame.draw.rect(surface, color, (rect.x, rect.y, width, rect.height))
+    pygame.draw.rect(surface, C_BORDER, rect, 1)
+
+
+def draw_readout(surface, x, y, label, value, color=C_TEXT, width=230):
+    draw_text(surface, label, (x, y), "small", C_DIM)
+    draw_text(surface, value, (x + width, y), "small", color, align="right")
+
+
+class Button:
+    def __init__(self, rect, label, action, hotkey=None, tone=C_ACCENT):
+        self.rect = pygame.Rect(rect)
+        self.label = label
+        self.action = action
+        self.hotkey = hotkey
+        self.tone = tone
+        self.enabled = True
+        self.hovered = False
+
+    def handle(self, event):
+        if not self.enabled:
+            return False
+        if event.type == pygame.MOUSEMOTION:
+            self.hovered = self.rect.collidepoint(event.pos)
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.rect.collidepoint(event.pos):
+                self.action()
+                return True
+        elif event.type == pygame.KEYDOWN and self.hotkey is not None:
+            if event.key == self.hotkey:
+                self.action()
+                return True
+        return False
+
+    def draw(self, surface):
+        if not self.enabled:
+            body, edge, text_col = (20, 26, 34), (40, 50, 62), (80, 92, 108)
+        elif self.hovered:
+            body, edge, text_col = (34, 46, 62), self.tone, C_WHITE
+        else:
+            body, edge, text_col = C_PANEL_LIGHT, C_BORDER, C_TEXT
+        pygame.draw.rect(surface, body, self.rect, border_radius=3)
+        pygame.draw.rect(surface, edge, self.rect, 1, border_radius=3)
+        image = FONTS["small"].render(self.label, True, text_col)
+        surface.blit(image, image.get_rect(center=self.rect.center))
+
+
+class StarField:
+    """A fixed backdrop of stars with a hint of parallax."""
+
+    def __init__(self, count=260):
+        rng = random.Random(20240117)
+        self.stars = []
+        for _ in range(count):
+            self.stars.append((
+                rng.uniform(0, SCREEN_W),
+                rng.uniform(0, SCREEN_H),
+                rng.choice([1, 1, 1, 2]),
+                rng.randint(90, 255),
+            ))
+
+    def draw(self, surface, alpha, offset=(0.0, 0.0)):
+        if alpha <= 0.01:
+            return
+        for x, y, size, brightness in self.stars:
+            sx = (x + offset[0]) % SCREEN_W
+            sy = (y + offset[1]) % SCREEN_H
+            level = int(brightness * alpha)
+            colour = (level, level, min(255, int(level * 1.05)))
+            if size == 1:
+                surface.set_at((int(sx), int(sy)), colour)
+            else:
+                pygame.draw.circle(surface, colour, (int(sx), int(sy)), size)
+
+
+def sky_colour(altitude):
+    """Blend from daylight blue to black as the air thins out."""
+    t = clamp(altitude / 85000.0, 0.0, 1.0)
+    t = t ** 0.55
+    low = (96, 152, 205)
+    high = C_BG
+    return (int(lerp(low[0], high[0], t)),
+            int(lerp(low[1], high[1], t)),
+            int(lerp(low[2], high[2], t)))
+
+
+class Scene:
+    def __init__(self, app):
+        self.app = app
+        self.buttons = []
+
+    def handle(self, event):
+        for button in self.buttons:
+            if button.handle(event):
+                return
+
+    def update(self, dt):
+        pass
+
+    def draw(self, surface):
+        pass
+
+
+class App:
+    def __init__(self):
+        pygame.init()
+        pygame.display.set_caption("ASCENT - Rocket Design and Launch Simulator")
+        self.screen = pygame.display.set_mode((SCREEN_W, SCREEN_H))
+        self.clock = pygame.time.Clock()
+        init_fonts()
+
+        self.data = GameData()
+        self.data.load()
+        self.presets = build_presets()
+        self.design = self.presets[1].copy()
+        self.stars = StarField()
+        self.running = True
+        self.scene = MenuScene(self)
+
+    def set_scene(self, scene):
+        self.scene = scene
+
+    def run(self):
+        while self.running:
+            dt = self.clock.tick(FPS) / 1000.0
+            dt = min(dt, 0.1)
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    self.running = False
+                else:
+                    self.scene.handle(event)
+            self.scene.update(dt)
+            self.scene.draw(self.screen)
+            pygame.display.flip()
+        self.data.save()
+        pygame.quit()
+
+
+class MenuScene(Scene):
+    def __init__(self, app):
+        Scene.__init__(self, app)
+        self.time = 0.0
+        left = 90
+        top = 300
+        self.buttons = [
+            Button((left, top, 260, 40), "ASSEMBLY BAY",
+                   lambda: app.set_scene(VABScene(app)), pygame.K_b),
+            Button((left, top + 50, 260, 40), "QUICK LAUNCH",
+                   self.quick_launch, pygame.K_l),
+            Button((left, top + 100, 260, 40), "QUIT", self.quit_game,
+                   pygame.K_ESCAPE, tone=C_RED),
+        ]
+
+    def quick_launch(self):
+        design = self.app.design
+        if design.is_flyable():
+            self.app.set_scene(FlightScene(self.app, design))
+        else:
+            self.app.set_scene(VABScene(self.app))
+
+    def quit_game(self):
+        self.app.running = False
+
+    def update(self, dt):
+        self.time += dt
+
+    def draw(self, surface):
+        surface.fill(C_BG)
+        self.app.stars.draw(surface, 1.0)
+
+        #slow spinning planet in the corner, just decoration
+        centre = (SCREEN_W - 210, SCREEN_H + 190)
+        pygame.draw.circle(surface, (24, 46, 70), centre, 470)
+        pygame.draw.circle(surface, (34, 66, 98), centre, 470, 2)
+        for i in range(7):
+            angle = self.time * 0.06 + i * 0.9
+            x = centre[0] + math.cos(angle) * 380
+            y = centre[1] - abs(math.sin(angle)) * 300
+            pygame.draw.circle(surface, (40, 78, 112), (int(x), int(y)), 40 + i * 5)
+
+        draw_text(surface, "ASCENT", (88, 120), "huge", C_ACCENT)
+        draw_text(surface, "rocket design and launch simulator",
+                  (92, 172), "body", C_DIM)
+        draw_text(surface, "Current vehicle: %s" % self.app.design.name,
+                  (92, 220), "body", C_TEXT)
+        draw_text(surface, "%s  |  %.0f m/s dv  |  TWR %.2f" % (
+            fmt_mass(self.app.design.total_mass()),
+            self.app.design.total_delta_v(),
+            self.app.design.liftoff_twr()), (92, 244), "small", C_AMBER)
+
+        for button in self.buttons:
+            button.draw(surface)
+
+        # objectives
+        panel = pygame.Rect(430, 120, 400, 500)
+        draw_panel(surface, panel, "FLIGHT OBJECTIVES")
+        y = panel.y + 34
+        for key, title, desc in OBJECTIVES:
+            done = key in self.app.data.completed
+            colour = C_GREEN if done else C_DIM
+            marker = "[x]" if done else "[ ]"
+            draw_text(surface, "%s %s" % (marker, title),
+                      (panel.x + 14, y), "small", colour)
+            draw_text(surface, desc, (panel.x + 24, y + 17), "tiny", (86, 100, 118))
+            y += 42
+
+        records = self.app.data.records
+        rec_panel = pygame.Rect(430, 636, 400, 96)
+        draw_panel(surface, rec_panel, "RECORDS")
+        draw_readout(surface, rec_panel.x + 14, rec_panel.y + 32, "Flights flown",
+                     str(records["flights"]), C_TEXT, 360)
+        draw_readout(surface, rec_panel.x + 14, rec_panel.y + 52, "Highest altitude",
+                     fmt_distance(records["max_altitude"]), C_TEXT, 360)
+        draw_readout(surface, rec_panel.x + 14, rec_panel.y + 72, "Orbits achieved",
+                     str(records["orbits"]), C_TEXT, 360)
+
+
+def main():
+    app = App()
+    app.run()
+    return 0
 
 
 if __name__ == "__main__":
-    _atmosphere_check()
-    _energy_test()
+    sys.exit(main())
