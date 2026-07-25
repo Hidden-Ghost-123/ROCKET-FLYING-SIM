@@ -2108,6 +2108,53 @@ class FlightScene(Scene):
         blend = clamp(dt * 2.2, 0.0, 1.0)
         self.scale = math.exp(lerp(math.log(self.scale), math.log(desired), blend))
 
+    def update_particles(self, dt):
+        vehicle = self.vehicle
+        alive = []
+        for particle in self.particles:
+            particle.life -= dt
+            if particle.life > 0:
+                particle.pos += particle.vel * dt
+                particle.vel *= 0.985
+                alive.append(particle)
+        self.particles = alive
+
+        if self.warp() > 2 or vehicle.destroyed:
+            return
+        thrust = vehicle.current_thrust
+        if thrust <= 0 or self.scale < 0.02:
+            return
+
+        heading = vehicle.heading_vector()
+        base = vehicle.pos - heading * (vehicle.length * 0.5)
+        #  plumes fan out in near vacuum
+        spread = lerp(60.0, 320.0, 1.0 - clamp(vehicle.air_density / 1.225, 0.0, 1.0))
+        for _ in range(3):
+            side = V2(-heading.y, heading.x) * random.uniform(-1.0, 1.0) * spread
+            speed = random.uniform(180.0, 420.0)
+            vel = -heading * speed + side + vehicle.vel * 0.15
+            self.particles.append(Particle(base, vel, random.uniform(0.35, 0.9),
+                                           random.uniform(1.2, 3.4)))
+
+    def spawn_separation_debris(self):
+        heading = self.vehicle.heading_vector()
+        base = self.vehicle.pos - heading * (self.vehicle.length * 0.4)
+        for _ in range(24):
+            angle = random.uniform(0, math.tau)
+            vel = V2(math.cos(angle), math.sin(angle)) * random.uniform(20, 90)
+            self.particles.append(Particle(base, vel + self.vehicle.vel * 0.02,
+                                           random.uniform(0.6, 1.6),
+                                           random.uniform(1.0, 2.2)))
+
+    def spawn_explosion(self):
+        for _ in range(90):
+            angle = random.uniform(0, math.tau)
+            speed = random.uniform(30, 420)
+            vel = V2(math.cos(angle), math.sin(angle)) * speed
+            self.particles.append(Particle(self.vehicle.pos, vel,
+                                           random.uniform(0.6, 2.0),
+                                           random.uniform(2.0, 6.0)))
+
 
     def map_scale(self):
         state = orbital_state(self.vehicle.pos, self.vehicle.vel)
@@ -2193,6 +2240,331 @@ class FlightScene(Scene):
             pygame.draw.line(surface, (110, 116, 126),
                              (base[0] + width, base[1]),
                              (base[0] + width, base[1] - height), 3)
+
+    def draw_particles(self, surface, cam, scale):
+        for particle in self.particles:
+            fade = clamp(particle.life / particle.max_life, 0.0, 1.0)
+            radius = max(int(particle.size * max(scale, 0.02) * 2.2), 1)
+            if radius > 40:
+                radius = 40
+            colour = (int(lerp(90, 255, fade)),
+                      int(lerp(40, 200, fade)),
+                      int(lerp(30, 90, fade)))
+            pos = self.to_screen(particle.pos, cam, scale)
+            if -40 < pos[0] < SCREEN_W + 40 and -40 < pos[1] < SCREEN_H + 40:
+                pygame.draw.circle(surface, colour, (int(pos[0]), int(pos[1])),
+                                   radius)
+
+    def draw_vehicle(self, surface, cam, scale):
+        vehicle = self.vehicle
+        if vehicle.destroyed:
+            return
+
+        heading = vehicle.heading_vector()
+        side = V2(-heading.y, heading.x)
+        remaining_length = 0.0
+        for stage in vehicle.stages[vehicle.current:]:
+            for part in stage.parts:
+                remaining_length += part.length
+        remaining_length = max(remaining_length, 1.0)
+
+        pixel_length = remaining_length * scale
+        if pixel_length < 9.0:
+            #too small to draw, just stick a marker
+            pos = self.to_screen(vehicle.pos, cam, scale)
+            tip = (pos[0] + heading.x * 9, pos[1] - heading.y * 9)
+            left = (pos[0] - heading.x * 5 - side.x * 4,
+                    pos[1] + heading.y * 5 + side.y * 4)
+            right = (pos[0] - heading.x * 5 + side.x * 4,
+                     pos[1] + heading.y * 5 - side.y * 4)
+            pygame.draw.polygon(surface, C_WHITE, [tip, left, right])
+            return
+
+        bottom = vehicle.pos - heading * (remaining_length * 0.5)
+        offset = 0.0
+        for index in range(vehicle.current, len(vehicle.stages)):
+            stage = vehicle.stages[index]
+            colour = STAGE_COLORS[index % len(STAGE_COLORS)]
+            for part in stage.parts:
+                length = part.length
+                half_w = part.diameter * 0.5
+                start = bottom + heading * offset
+                end = start + heading * length
+                corners = [
+                    start + side * half_w,
+                    start - side * half_w,
+                    end - side * half_w,
+                    end + side * half_w,
+                ]
+                screen_pts = [self.to_screen(c, cam, scale) for c in corners]
+                if part.category == "engine":
+                    fill = (74, 80, 92)
+                elif part.category == "payload":
+                    fill = (108, 132, 168)
+                else:
+                    fill = colour
+                pygame.draw.polygon(surface, fill, screen_pts)
+                pygame.draw.polygon(surface, (40, 48, 60), screen_pts, 1)
+                offset += length
+
+        # exhaust
+        if vehicle.current_thrust > 0 and scale > 0.01:
+            plume_len = remaining_length * (0.5 + vehicle.throttle * 1.4)
+            plume_len *= lerp(1.0, 2.2, 1.0 - clamp(vehicle.air_density / 1.225,
+                                                    0.0, 1.0))
+            tip = bottom - heading * plume_len
+            width = remaining_length * 0.09 + 1.0
+            pts = [self.to_screen(bottom + side * width, cam, scale),
+                   self.to_screen(bottom - side * width, cam, scale),
+                   self.to_screen(tip, cam, scale)]
+            pygame.draw.polygon(surface, (255, 190, 90), pts)
+
+    def draw_map(self, surface, cam, scale):
+        vehicle = self.vehicle
+        centre = self.to_screen((0.0, 0.0), cam, scale)
+
+        planet_r = int(R_EARTH * scale)
+        pygame.draw.circle(surface, (30, 54, 78), centre, planet_r)
+        pygame.draw.circle(surface, (58, 98, 138), centre, planet_r, 2)
+        atmo_r = int((R_EARTH + ATMO_TOP) * scale)
+        if atmo_r > planet_r + 1:
+            pygame.draw.circle(surface, (48, 78, 112), centre, atmo_r, 1)
+
+        #ground track
+        if len(self.trail) > 2:
+            pts = [self.to_screen(p, cam, scale) for p in self.trail]
+            pygame.draw.lines(surface, (70, 90, 110), False, pts, 1)
+
+        state = orbital_state(vehicle.pos, vehicle.vel)
+        path = self.orbit_points(state)
+        if len(path) > 2:
+            pts = [self.to_screen(p, cam, scale) for p in path]
+            colour = C_ACCENT if state["closed"] else C_PURPLE
+            pygame.draw.lines(surface, colour, state["closed"], pts, 1)
+
+        if state["closed"] and state["e"] > 1e-6:
+            omega = math.atan2(state["ecc_vec"].y, state["ecc_vec"].x)
+            r_apo = state["a"] * (1.0 + state["e"])
+            r_peri = state["a"] * (1.0 - state["e"])
+            apo_pt = self.to_screen((math.cos(omega + math.pi) * r_apo,
+                                     math.sin(omega + math.pi) * r_apo),
+                                    cam, scale)
+            peri_pt = self.to_screen((math.cos(omega) * r_peri,
+                                      math.sin(omega) * r_peri), cam, scale)
+            pygame.draw.circle(surface, C_AMBER, (int(apo_pt[0]), int(apo_pt[1])), 4, 1)
+            draw_text(surface, "Ap", (apo_pt[0] + 8, apo_pt[1] - 8), "tiny", C_AMBER)
+            if r_peri > R_EARTH * 0.2:
+                pygame.draw.circle(surface, C_GREEN,
+                                   (int(peri_pt[0]), int(peri_pt[1])), 4, 1)
+                draw_text(surface, "Pe", (peri_pt[0] + 8, peri_pt[1] - 8),
+                          "tiny", C_GREEN)
+
+        pos = self.to_screen(vehicle.pos, cam, scale)
+        pygame.draw.circle(surface, C_WHITE, (int(pos[0]), int(pos[1])), 4)
+        if vehicle.vel.length() > 1:
+            direction = safe_normalise(vehicle.vel)
+            end = (pos[0] + direction.x * 26, pos[1] - direction.y * 26)
+            pygame.draw.line(surface, C_GREEN, pos, end, 1)
+
+    def orbit_points(self, state, samples=220):
+        ecc = state["e"]
+        sma = state["a"]
+        if sma == 0:
+            return []
+        semi_latus = sma * (1.0 - ecc * ecc)
+        if semi_latus <= 0:
+            return []
+        if ecc > 1e-6:
+            omega = math.atan2(state["ecc_vec"].y, state["ecc_vec"].x)
+        else:
+            omega = 0.0
+
+        points = []
+        limit = math.pi
+        if ecc >= 1.0:
+            #only draw the bit of the hyperbola in front of us
+            limit = math.acos(clamp(-1.0 / ecc, -1.0, 1.0)) * 0.92
+        for i in range(samples + 1):
+            nu = -limit + (2.0 * limit) * (i / samples)
+            denom = 1.0 + ecc * math.cos(nu)
+            if abs(denom) < 1e-6:
+                continue
+            radius = semi_latus / denom
+            if radius <= 0 or radius > R_EARTH * 60:
+                continue
+            angle = nu + omega
+            points.append((math.cos(angle) * radius, math.sin(angle) * radius))
+        return points
+
+    def draw_hud(self, surface):
+        vehicle = self.vehicle
+        state = orbital_state(vehicle.pos, vehicle.vel)
+
+        # top strip
+        strip = pygame.Rect(0, 0, SCREEN_W, 44)
+        pygame.draw.rect(surface, (10, 14, 19), strip)
+        pygame.draw.line(surface, C_BORDER, (0, 44), (SCREEN_W, 44))
+        draw_text(surface, "MET %s" % fmt_time(vehicle.time), (14, 12), "big",
+                  C_TEXT)
+        draw_text(surface, self.design.name, (SCREEN_W // 2, 6), "small",
+                  C_DIM, align="center")
+        draw_text(surface, "STAGE %d/%d" % (vehicle.current + 1,
+                                            len(vehicle.stages)),
+                  (SCREEN_W // 2, 24), "small", C_ACCENT, align="center")
+        warp_col = C_AMBER if self.warp() > 1 else C_DIM
+        draw_text(surface, "WARP x%d" % self.warp(), (SCREEN_W - 14, 6),
+                  "small", warp_col, align="right")
+        draw_text(surface, "MAP" if self.map_view else "SURFACE",
+                  (SCREEN_W - 14, 24), "small", C_DIM, align="right")
+
+        #  left panel
+        left = pygame.Rect(12, 56, 262, 262)
+        draw_panel(surface, left, "FLIGHT DATA")
+        x = left.x + 12
+        y = left.y + 30
+        g_load = vehicle.accel / G0
+        q_col = C_RED if vehicle.dynamic_pressure > 45000 else C_TEXT
+
+        draw_readout(surface, x, y, "Altitude", fmt_distance(vehicle.altitude),
+                     C_ACCENT, 238)
+        draw_readout(surface, x, y + 19, "Surface speed",
+                     "%.0f m/s" % vehicle.surface_velocity().length(), C_TEXT, 238)
+        draw_readout(surface, x, y + 38, "Orbital speed",
+                     "%.0f m/s" % vehicle.speed, C_TEXT, 238)
+        draw_readout(surface, x, y + 57, "Vertical speed",
+                     "%+.0f m/s" % vehicle.vertical_speed, C_TEXT, 238)
+        draw_readout(surface, x, y + 76, "Mach", "%.2f" % vehicle.mach, C_TEXT, 238)
+        draw_readout(surface, x, y + 95, "Dynamic pressure",
+                     "%.1f kPa" % (vehicle.dynamic_pressure / 1000.0), q_col, 238)
+        draw_readout(surface, x, y + 114, "Acceleration", "%.2f g" % g_load,
+                     C_TEXT, 238)
+        draw_readout(surface, x, y + 133, "Mass", fmt_mass(vehicle.total_mass()),
+                     C_TEXT, 238)
+
+        draw_text(surface, "THROTTLE", (x, y + 158), "tiny", C_DIM)
+        draw_bar(surface, pygame.Rect(x + 76, y + 158, 162, 10),
+                 vehicle.throttle, C_AMBER)
+        stage = vehicle.active_stage()
+        draw_text(surface, "FUEL", (x, y + 176), "tiny", C_DIM)
+        draw_bar(surface, pygame.Rect(x + 76, y + 176, 162, 10),
+                 stage.fuel_fraction() if stage else 0.0, C_GREEN)
+        draw_text(surface, "MAX-Q", (x, y + 194), "tiny", C_DIM)
+        draw_bar(surface, pygame.Rect(x + 76, y + 194, 162, 10),
+                 vehicle.dynamic_pressure / STRUCTURAL_Q_LIMIT, C_RED)
+
+        # right panel
+        right = pygame.Rect(SCREEN_W - 274, 56, 262, 218)
+        draw_panel(surface, right, "TRAJECTORY")
+        rx = right.x + 12
+        ry = right.y + 30
+
+        apo = state["apoapsis"]
+        apo_text = "escape" if apo == float("inf") else fmt_distance(apo)
+        peri_col = C_GREEN if state["periapsis"] > ATMO_TOP else C_TEXT
+        draw_readout(surface, rx, ry, "Apoapsis", apo_text, C_AMBER, 238)
+        draw_readout(surface, rx, ry + 19, "Periapsis",
+                     fmt_distance(state["periapsis"]), peri_col, 238)
+        t_apo = time_to_apoapsis(vehicle.pos, vehicle.vel)
+        draw_readout(surface, rx, ry + 38, "Time to apoapsis",
+                     fmt_time(t_apo) if t_apo else "--", C_TEXT, 238)
+        period = state["period"]
+        draw_readout(surface, rx, ry + 57, "Period",
+                     fmt_time(period) if period != float("inf") else "--",
+                     C_TEXT, 238)
+        draw_readout(surface, rx, ry + 76, "Eccentricity", "%.4f" % state["e"],
+                     C_TEXT, 238)
+        draw_readout(surface, rx, ry + 95, "dv to circularise",
+                     "%.0f m/s" % circularisation_dv(vehicle.pos, vehicle.vel),
+                     C_TEXT, 238)
+        draw_readout(surface, rx, ry + 114, "Stage dv",
+                     "%.0f m/s" % vehicle.stage_delta_v_left(), C_ACCENT, 238)
+        draw_readout(surface, rx, ry + 133, "Total dv left",
+                     "%.0f m/s" % vehicle.remaining_delta_v(), C_ACCENT, 238)
+
+        ap_col = C_GREEN if self.autopilot.mode != Autopilot.OFF else C_DIM
+        draw_readout(surface, rx, ry + 155, "Autopilot", self.autopilot.mode,
+                     ap_col, 238)
+        draw_text(surface, self.autopilot.status, (rx, ry + 174), "tiny", C_DIM)
+        if self.autopilot.mode != Autopilot.OFF:
+            draw_text(surface, "target Ap %s" % fmt_distance(
+                self.autopilot.target_apoapsis), (rx, ry + 189), "tiny", C_AMBER)
+
+        # event log
+        log_rect = pygame.Rect(12, SCREEN_H - 132, 380, 120)
+        draw_panel(surface, log_rect, "FLIGHT LOG")
+        ly = log_rect.y + 28
+        for time_s, text in self.recent_events[-5:]:
+            draw_text(surface, "T+%s  %s" % (fmt_time(time_s), text),
+                      (log_rect.x + 10, ly), "tiny", C_TEXT)
+            ly += 16
+
+        self.draw_attitude(surface)
+        draw_text(surface, "F1 help", (SCREEN_W - 14, SCREEN_H - 24), "tiny",
+                  C_DIM, align="right")
+
+    def draw_attitude(self, surface):
+        vehicle = self.vehicle
+        centre = (SCREEN_W - 110, SCREEN_H - 110)
+        radius = 62
+        pygame.draw.circle(surface, (16, 22, 30), centre, radius)
+        pygame.draw.circle(surface, C_BORDER, centre, radius, 1)
+
+        up_angle = math.degrees(math.atan2(vehicle.pos.y, vehicle.pos.x))
+
+        def direction_for(world_angle):
+            rel = math.radians(wrap_angle(world_angle - up_angle))
+            return (-math.sin(rel), -math.cos(rel))
+
+        # horizon line, perpendicular to up
+        hx, hy = direction_for(up_angle - 90.0)
+        pygame.draw.line(surface, (70, 92, 116),
+                         (centre[0] - hx * radius, centre[1] - hy * radius),
+                         (centre[0] + hx * radius, centre[1] + hy * radius), 1)
+
+        if vehicle.vel.length() > 5:
+            px, py = direction_for(vehicle.prograde_angle())
+            marker = (centre[0] + px * radius * 0.78,
+                      centre[1] + py * radius * 0.78)
+            pygame.draw.circle(surface, C_GREEN,
+                               (int(marker[0]), int(marker[1])), 5, 1)
+
+        dx, dy = direction_for(vehicle.heading)
+        pygame.draw.line(surface, C_WHITE, centre,
+                         (centre[0] + dx * radius * 0.86,
+                          centre[1] + dy * radius * 0.86), 2)
+        draw_text(surface, "%.0f deg" % vehicle.pitch_above_horizon(),
+                  (centre[0], centre[1] + radius + 4), "tiny", C_DIM,
+                  align="center")
+
+    def draw_help(self, surface):
+        overlay = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
+        overlay.fill((6, 9, 13, 225))
+        surface.blit(overlay, (0, 0))
+        lines = [
+            ("SPACE", "separate the current stage"),
+            ("A / D", "pitch left / right"),
+            ("SHIFT / CTRL", "throttle up / down"),
+            ("Z / X", "full throttle / cut engines"),
+            ("T", "cycle autopilot: off, ascent, prograde, circularise"),
+            ("[ / ]", "lower / raise the autopilot target apoapsis"),
+            (", / .", "time warp down / up"),
+            ("M", "toggle map view"),
+            ("P", "pause"),
+            ("F1", "this help"),
+            ("ESC", "end the flight and see the report"),
+        ]
+        draw_text(surface, "FLIGHT CONTROLS", (SCREEN_W // 2, 150), "big",
+                  C_ACCENT, align="center")
+        y = 210
+        for key, description in lines:
+            draw_text(surface, key, (SCREEN_W // 2 - 40, y), "body", C_AMBER,
+                      align="right")
+            draw_text(surface, description, (SCREEN_W // 2 - 10, y), "body",
+                      C_TEXT)
+            y += 30
+        draw_text(surface, "Hint: pitch over gently once you pass 700 m. Let "
+                          "the airflow do the turning.",
+                  (SCREEN_W // 2, y + 24), "small", C_DIM, align="center")
 
 
 def main():
