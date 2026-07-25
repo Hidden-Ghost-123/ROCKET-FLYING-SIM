@@ -1942,6 +1942,256 @@ class VABScene(Scene):
                   "tiny", C_DIM, align="center")
 
 
+V2 = pygame.math.Vector2
+
+WARP_LEVELS = [1, 2, 5, 10]
+SAFE_COORD = 60000.0
+
+
+def clamp_point(point):
+    """pygame will happily try to draw at coordinates in the billions and then
+    fall over, so everything gets pinned to a sane box first."""
+    return (clamp(point[0], -SAFE_COORD, SAFE_COORD),
+            clamp(point[1], -SAFE_COORD, SAFE_COORD))
+
+
+class Particle:
+    __slots__ = ("pos", "vel", "life", "max_life", "size")
+
+    def __init__(self, pos, vel, life, size):
+        self.pos = V2(pos)
+        self.vel = V2(vel)
+        self.life = life
+        self.max_life = life
+        self.size = size
+
+
+class FlightScene(Scene):
+    def __init__(self, app, design):
+        Scene.__init__(self, app)
+        self.design = design
+        self.vehicle = Vehicle(design)
+        self.telemetry = Telemetry()
+        self.autopilot = Autopilot()
+
+        self.accumulator = 0.0
+        self.warp_index = 0
+        self.paused = False
+        self.map_view = False
+        self.show_help = False
+        self.particles = []
+        self.trail = []
+        self.trail_timer = 0.0
+        self.recent_events = []
+        self.scale = 2.6
+        self.end_timer = None
+
+        self.log("FLIGHT READY - %s" % design.name)
+
+
+    def log(self, text):
+        self.telemetry.event(self.vehicle.time, text)
+        self.recent_events.append((self.vehicle.time, text))
+        if len(self.recent_events) > 6:
+            self.recent_events.pop(0)
+
+    def warp(self):
+        return WARP_LEVELS[self.warp_index]
+
+    def finish_flight(self):
+        achieved = evaluate_objectives(self.vehicle)
+        new_ones = achieved - self.app.data.completed
+        self.app.data.note_flight(self.vehicle, achieved)
+        self.app.set_scene(ReportScene(self.app, self.vehicle, self.telemetry,
+                                       achieved, new_ones))
+
+
+    def handle(self, event):
+        if event.type != pygame.KEYDOWN:
+            return
+
+        key = event.key
+        vehicle = self.vehicle
+
+        if key == pygame.K_ESCAPE:
+            self.finish_flight()
+        elif key == pygame.K_F1:
+            self.show_help = not self.show_help
+        elif key == pygame.K_p:
+            self.paused = not self.paused
+        elif key == pygame.K_SPACE:
+            if vehicle.do_staging():
+                self.log("STAGE %d SEPARATION" % vehicle.current)
+                self.spawn_separation_debris()
+            else:
+                self.log("NO STAGES REMAINING")
+        elif key == pygame.K_m:
+            self.map_view = not self.map_view
+        elif key == pygame.K_t:
+            self.autopilot.cycle_mode()
+            self.log("AUTOPILOT: %s" % self.autopilot.mode)
+        elif key == pygame.K_z:
+            vehicle.throttle = 1.0
+        elif key == pygame.K_x:
+            vehicle.throttle = 0.0
+        elif key == pygame.K_LEFTBRACKET:
+            self.autopilot.adjust_target(-25000.0)
+        elif key == pygame.K_RIGHTBRACKET:
+            self.autopilot.adjust_target(25000.0)
+        elif key == pygame.K_COMMA:
+            self.warp_index = max(0, self.warp_index - 1)
+        elif key == pygame.K_PERIOD:
+            self.warp_index = min(len(WARP_LEVELS) - 1, self.warp_index + 1)
+
+    def read_manual_input(self):
+        keys = pygame.key.get_pressed()
+        control = 0.0
+        if keys[pygame.K_a]:
+            control += 1.0
+        if keys[pygame.K_d]:
+            control -= 1.0
+        throttle_delta = 0.0
+        if keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT]:
+            throttle_delta += 1.0
+        if keys[pygame.K_LCTRL] or keys[pygame.K_RCTRL]:
+            throttle_delta -= 1.0
+        return control, throttle_delta
+
+
+    def update(self, dt):
+        vehicle = self.vehicle
+
+        if self.end_timer is not None:
+            self.end_timer -= dt
+            if self.end_timer <= 0:
+                self.finish_flight()
+            return
+
+        control, throttle_delta = self.read_manual_input()
+        if throttle_delta != 0.0 and self.autopilot.mode == Autopilot.OFF:
+            vehicle.throttle = clamp(vehicle.throttle + throttle_delta * dt * 0.8,
+                                     0.0, 1.0)
+
+        if not self.paused:
+            self.accumulator += dt * self.warp()
+            while self.accumulator >= PHYS_DT:
+                self.autopilot.update(vehicle, PHYS_DT, self.log)
+                if self.autopilot.mode == Autopilot.OFF:
+                    vehicle.apply_steering(control, PHYS_DT)
+                else:
+                    vehicle.apply_steering(0.0, PHYS_DT)
+                vehicle.step(PHYS_DT, self.log)
+                self.telemetry.maybe_sample(vehicle)
+                self.accumulator -= PHYS_DT
+                if vehicle.destroyed:
+                    break
+
+        self.update_camera(dt)
+        self.update_particles(dt)
+
+        self.trail_timer += dt
+        if self.trail_timer > 0.4 and not vehicle.on_pad:
+            self.trail_timer = 0.0
+            self.trail.append(V2(vehicle.pos))
+            if len(self.trail) > 600:
+                self.trail.pop(0)
+
+        if vehicle.destroyed and self.end_timer is None:
+            self.end_timer = 2.5
+            self.spawn_explosion()
+
+    def update_camera(self, dt):
+        altitude = max(self.vehicle.altitude, 0.0)
+        #pixels per metre, keep the whole climb in shot
+        self.scale = SCREEN_H / altitude
+
+
+    def map_scale(self):
+        state = orbital_state(self.vehicle.pos, self.vehicle.vel)
+        far = self.vehicle.pos.length()
+        if state["closed"]:
+            far = max(far, state["a"] * (1.0 + state["e"]))
+        far = max(far, R_EARTH * 1.15)
+        return (SCREEN_H * 0.44) / far
+
+    def camera(self):
+        if self.map_view:
+            return V2(0.0, 0.0), self.map_scale()
+        return V2(self.vehicle.pos), self.scale
+
+    def to_screen(self, point, cam, scale):
+        dx = (point[0] - cam.x) * scale
+        dy = (point[1] - cam.y) * scale
+        return clamp_point((SCREEN_W * 0.5 + dx, SCREEN_H * 0.5 - dy))
+
+
+    def draw(self, surface):
+        cam, scale = self.camera()
+
+        if self.map_view:
+            surface.fill(C_BG)
+            self.app.stars.draw(surface, 1.0)
+            self.draw_map(surface, cam, scale)
+        else:
+            surface.fill(sky_colour(self.vehicle.altitude))
+            star_alpha = clamp(inv_lerp(18000.0, 70000.0, self.vehicle.altitude),
+                               0.0, 1.0)
+            offset = (-self.vehicle.pos.x * 0.00004,
+                      self.vehicle.pos.y * 0.00004)
+            self.app.stars.draw(surface, star_alpha, offset)
+            self.draw_ground(surface, cam, scale)
+            self.draw_particles(surface, cam, scale)
+            self.draw_vehicle(surface, cam, scale)
+
+        self.draw_hud(surface)
+        if self.show_help:
+            self.draw_help(surface)
+        if self.paused:
+            draw_text(surface, "PAUSED", (SCREEN_W // 2, 120), "huge", C_AMBER,
+                      align="center")
+        if self.vehicle.destroyed:
+            draw_text(surface, "VEHICLE LOST", (SCREEN_W // 2, 200), "huge",
+                      C_RED, align="center")
+            draw_text(surface, self.vehicle.destroy_reason,
+                      (SCREEN_W // 2, 248), "body", C_TEXT, align="center")
+
+    def draw_ground(self, surface, cam, scale):
+        vehicle = self.vehicle
+        centre_angle = math.atan2(vehicle.pos.y, vehicle.pos.x)
+        span = clamp((SCREEN_W * 1.6 / scale) / R_EARTH, 1e-7, 1.6)
+
+        samples = 150
+        points = []
+        for i in range(samples + 1):
+            angle = centre_angle - span * 0.5 + span * (i / samples)
+            radius = R_EARTH + terrain_height(angle)
+            points.append(self.to_screen((math.cos(angle) * radius,
+                                          math.sin(angle) * radius), cam, scale))
+
+        #close the polygon through the planet centre so it fills at any zoom
+        polygon = points + [self.to_screen((0.0, 0.0), cam, scale)]
+        if len(polygon) > 2:
+            pygame.draw.polygon(surface, (44, 54, 42), polygon)
+            pygame.draw.lines(surface, (92, 112, 84), False, points, 2)
+
+        #only bother drawing the pad when we're zoomed in
+        if scale > 0.04:
+            pad_angle = math.pi * 0.5
+            pad_r = R_EARTH + terrain_height(pad_angle)
+            base = self.to_screen((math.cos(pad_angle) * pad_r,
+                                   math.sin(pad_angle) * pad_r), cam, scale)
+            height = 60.0 * scale
+            width = 26.0 * scale
+            pad_rect = pygame.Rect(base[0] - width, base[1] - 6, width * 2, 8)
+            pygame.draw.rect(surface, (78, 82, 90), pad_rect)
+            pygame.draw.line(surface, (110, 116, 126),
+                             (base[0] - width, base[1]),
+                             (base[0] - width, base[1] - height), 3)
+            pygame.draw.line(surface, (110, 116, 126),
+                             (base[0] + width, base[1]),
+                             (base[0] + width, base[1] - height), 3)
+
+
 def main():
     app = App()
     app.run()
