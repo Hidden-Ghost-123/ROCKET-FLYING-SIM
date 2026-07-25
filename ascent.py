@@ -24,6 +24,7 @@ SCREEN_H = 760
 FPS = 60
 
 PHYS_DT = 0.02          # fixed physics step (s)
+MAX_SUBSTEPS = 60       # keeps time warp from stalling a frame
 
 SAVE_FILE = "ascent_save.json"
 
@@ -2074,7 +2075,8 @@ class FlightScene(Scene):
 
         if not self.paused:
             self.accumulator += dt * self.warp()
-            while self.accumulator >= PHYS_DT:
+            steps = 0
+            while self.accumulator >= PHYS_DT and steps < MAX_SUBSTEPS:
                 self.autopilot.update(vehicle, PHYS_DT, self.log)
                 if self.autopilot.mode == Autopilot.OFF:
                     vehicle.apply_steering(control, PHYS_DT)
@@ -2083,8 +2085,12 @@ class FlightScene(Scene):
                 vehicle.step(PHYS_DT, self.log)
                 self.telemetry.maybe_sample(vehicle)
                 self.accumulator -= PHYS_DT
+                steps += 1
                 if vehicle.destroyed:
                     break
+            if steps >= MAX_SUBSTEPS:
+                #can't keep up, dump the backlog instead of spiralling
+                self.accumulator = 0.0
 
         self.update_camera(dt)
         self.update_particles(dt)
