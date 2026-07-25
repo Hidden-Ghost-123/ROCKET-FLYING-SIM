@@ -2102,8 +2102,11 @@ class FlightScene(Scene):
 
     def update_camera(self, dt):
         altitude = max(self.vehicle.altitude, 0.0)
-        #pixels per metre, keep the whole climb in shot
-        self.scale = SCREEN_H / altitude
+        desired = 2.6 * (260.0 / (260.0 + altitude)) ** 0.86
+        desired = clamp(desired, 2.0e-6, 3.2)
+        # ease toward the target so the zoom doesn't snap
+        blend = clamp(dt * 2.2, 0.0, 1.0)
+        self.scale = math.exp(lerp(math.log(self.scale), math.log(desired), blend))
 
 
     def map_scale(self):
