@@ -2649,6 +2649,8 @@ def draw_plot(surface, rect, xs, ys, colour, title, scale=1.0, unit=""):
     x_min, x_max = xs[0], xs[-1]
     y_min = min(0.0, min(ys))
     y_max = max(ys)
+    if y_max - y_min < 1e-9:
+        y_max = y_min + 1.0
 
     for i in range(5):
         gy = area.y + area.height * i / 4.0
