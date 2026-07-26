@@ -1017,6 +1017,20 @@ class Telemetry:
     def series(self, key):
         return [row[key] for row in self.rows]
 
+    def export_csv(self, path):
+        if not self.rows:
+            return False
+        keys = ["t", "alt", "speed", "vspeed", "mass", "q", "accel",
+                "thrust", "mach", "pitch"]
+        try:
+            with open(path, "w") as handle:
+                handle.write(",".join(keys) + "\n")
+                for row in self.rows:
+                    handle.write(",".join("%.3f" % row[k] for k in keys) + "\n")
+            return True
+        except OSError:
+            return False
+
 
 class Autopilot:
     """A basic ascent guidance programme. It flies a gravity turn, throttles
@@ -1995,7 +2009,7 @@ class VABScene(Scene):
 
 V2 = pygame.math.Vector2
 
-WARP_LEVELS = [1, 2, 5, 10]
+WARP_LEVELS = [1, 2, 5, 10, 25, 50]
 SAFE_COORD = 60000.0
 
 
@@ -2621,6 +2635,172 @@ class FlightScene(Scene):
         draw_text(surface, "Hint: pitch over gently once you pass 700 m. Let "
                           "the airflow do the turning.",
                   (SCREEN_W // 2, y + 24), "small", C_DIM, align="center")
+
+
+def draw_plot(surface, rect, xs, ys, colour, title, scale=1.0, unit=""):
+    draw_panel(surface, rect, title)
+    if len(xs) < 2:
+        draw_text(surface, "no data", (rect.centerx, rect.centery), "small",
+                  C_DIM, align="center")
+        return
+
+    area = pygame.Rect(rect.x + 52, rect.y + 26, rect.width - 66,
+                       rect.height - 48)
+    x_min, x_max = xs[0], xs[-1]
+    y_min = min(0.0, min(ys))
+    y_max = max(ys)
+
+    for i in range(5):
+        gy = area.y + area.height * i / 4.0
+        pygame.draw.line(surface, (30, 38, 50), (area.x, gy),
+                         (area.right, gy))
+        value = lerp(y_max, y_min, i / 4.0) * scale
+        draw_text(surface, "%.0f" % value, (area.x - 6, gy - 7), "tiny",
+                  C_DIM, align="right")
+
+    points = []
+    for x_val, y_val in zip(xs, ys):
+        px = area.x + area.width * inv_lerp(x_min, x_max, x_val)
+        py = area.bottom - area.height * inv_lerp(y_min, y_max, y_val)
+        points.append((px, py))
+    if len(points) > 1:
+        pygame.draw.lines(surface, colour, False, points, 2)
+
+    draw_text(surface, "0 s", (area.x, area.bottom + 6), "tiny", C_DIM)
+    draw_text(surface, "%.0f s" % x_max, (area.right, area.bottom + 6), "tiny",
+              C_DIM, align="right")
+    if unit:
+        draw_text(surface, unit, (rect.right - 10, rect.y + 7), "tiny", C_DIM,
+                  align="right")
+
+
+class ReportScene(Scene):
+    def __init__(self, app, vehicle, telemetry, achieved, new_objectives):
+        Scene.__init__(self, app)
+        self.vehicle = vehicle
+        self.telemetry = telemetry
+        self.achieved = achieved
+        self.new_objectives = new_objectives
+        self.state = orbital_state(vehicle.pos, vehicle.vel)
+        self.export_note = ""
+
+        self.buttons = [
+            Button((SCREEN_W - 152, 12, 140, 30), "ASSEMBLY BAY",
+                   lambda: app.set_scene(VABScene(app)), pygame.K_b),
+            Button((SCREEN_W - 302, 12, 140, 30), "MAIN MENU",
+                   lambda: app.set_scene(MenuScene(app)), pygame.K_ESCAPE),
+            Button((SCREEN_W - 452, 12, 140, 30), "EXPORT CSV",
+                   self.export, pygame.K_e),
+        ]
+
+    def export(self):
+        name = "telemetry_%d.csv" % int(pygame.time.get_ticks() / 1000)
+        if self.telemetry.export_csv(name):
+            self.export_note = "Wrote %s (%d rows)" % (name,
+                                                       len(self.telemetry.rows))
+        else:
+            self.export_note = "Export failed"
+
+    def outcome_line(self):
+        if self.vehicle.destroyed:
+            return "VEHICLE LOST", C_RED
+        if self.state["closed"] and self.state["periapsis"] >= ATMO_TOP:
+            return "ORBIT ACHIEVED", C_GREEN
+        if not self.state["closed"]:
+            return "ESCAPE TRAJECTORY", C_PURPLE
+        if self.vehicle.max_altitude >= KARMAN_LINE:
+            return "SUBORBITAL - CROSSED THE KARMAN LINE", C_AMBER
+        return "SUBORBITAL", C_AMBER
+
+    def draw(self, surface):
+        surface.fill(C_BG)
+        vehicle = self.vehicle
+
+        header = pygame.Rect(0, 0, SCREEN_W, 54)
+        pygame.draw.rect(surface, C_PANEL, header)
+        pygame.draw.line(surface, C_BORDER, (0, 54), (SCREEN_W, 54))
+        draw_text(surface, "FLIGHT REPORT", (14, 8), "big", C_ACCENT)
+        text, colour = self.outcome_line()
+        draw_text(surface, text, (14, 32), "small", colour)
+
+        summary = pygame.Rect(12, 66, 320, 300)
+        draw_panel(surface, summary, "SUMMARY")
+        x = summary.x + 12
+        y = summary.y + 32
+        rows = [
+            ("Vehicle", vehicle.design.name),
+            ("Flight time", fmt_time(vehicle.time)),
+            ("Max altitude", fmt_distance(vehicle.max_altitude)),
+            ("Max speed", "%.0f m/s" % vehicle.max_speed),
+            ("Max dynamic pressure", "%.1f kPa" % (vehicle.max_q / 1000.0)),
+            ("Max-Q at", "T+%s" % fmt_time(vehicle.max_q_time)),
+            ("Peak acceleration", "%.2f g" % (vehicle.max_accel / G0)),
+            ("Stages used", "%d of %d" % (vehicle.current + 1,
+                                          len(vehicle.stages))),
+            ("Propellant left",
+             "%.0f%%" % (100.0 * vehicle.active_stage().fuel_fraction()
+                         if vehicle.active_stage() else 0.0)),
+            ("Delta-v remaining", "%.0f m/s" % vehicle.remaining_delta_v()),
+            ("Apoapsis", "escape" if self.state["apoapsis"] == float("inf")
+             else fmt_distance(self.state["apoapsis"])),
+            ("Periapsis", fmt_distance(self.state["periapsis"])),
+        ]
+        for label, value in rows:
+            draw_readout(surface, x, y, label, value, C_TEXT, 296)
+            y += 20
+
+        if vehicle.destroyed:
+            draw_text(surface, vehicle.destroy_reason, (x, y + 6), "tiny", C_RED)
+
+        #objectives
+        obj_rect = pygame.Rect(12, 378, 320, 168)
+        draw_panel(surface, obj_rect, "OBJECTIVES THIS FLIGHT")
+        oy = obj_rect.y + 32
+        if not self.achieved:
+            draw_text(surface, "none", (obj_rect.x + 12, oy), "small", C_DIM)
+        for key in sorted(self.achieved):
+            title = OBJECTIVE_LOOKUP.get(key, (key, ""))[0]
+            fresh = key in self.new_objectives
+            draw_text(surface, ("* " if fresh else "  ") + title,
+                      (obj_rect.x + 12, oy), "small",
+                      C_GREEN if fresh else C_DIM)
+            oy += 18
+        draw_text(surface, "* = newly unlocked", (obj_rect.x + 12,
+                                                  obj_rect.bottom - 22),
+                  "tiny", C_DIM)
+
+        # event log
+        log_rect = pygame.Rect(12, 558, 320, SCREEN_H - 570)
+        draw_panel(surface, log_rect, "EVENTS")
+        ly = log_rect.y + 30
+        for time_s, text in self.telemetry.events[-9:]:
+            draw_text(surface, "T+%s %s" % (fmt_time(time_s), text),
+                      (log_rect.x + 10, ly), "tiny", C_TEXT)
+            ly += 15
+
+        #plots
+        times = self.telemetry.series("t")
+        plot_w = (SCREEN_W - 372) // 2 - 12
+        plot_h = 300
+        draw_plot(surface, pygame.Rect(348, 66, plot_w, plot_h), times,
+                  self.telemetry.series("alt"), C_ACCENT, "ALTITUDE",
+                  0.001, "km")
+        draw_plot(surface, pygame.Rect(360 + plot_w, 66, plot_w, plot_h), times,
+                  self.telemetry.series("speed"), C_GREEN, "ORBITAL SPEED",
+                  1.0, "m/s")
+        draw_plot(surface, pygame.Rect(348, 380, plot_w, plot_h), times,
+                  self.telemetry.series("q"), C_RED, "DYNAMIC PRESSURE",
+                  0.001, "kPa")
+        draw_plot(surface, pygame.Rect(360 + plot_w, 380, plot_w, plot_h), times,
+                  self.telemetry.series("mass"), C_AMBER, "VEHICLE MASS",
+                  0.001, "t")
+
+        if self.export_note:
+            draw_text(surface, self.export_note, (348, SCREEN_H - 40), "small",
+                      C_AMBER)
+
+        for button in self.buttons:
+            button.draw(surface)
 
 
 def main():
