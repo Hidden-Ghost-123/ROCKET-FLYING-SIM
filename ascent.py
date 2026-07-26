@@ -618,6 +618,19 @@ def time_to_apoapsis(pos, vel):
     return remaining
 
 
+def circularisation_dv(pos, vel):
+    """Delta-v needed at apoapsis to raise periapsis to match it."""
+    state = orbital_state(pos, vel)
+    if not state["closed"]:
+        return 0.0
+    r_apo = state["a"] * (1.0 + state["e"])
+    if r_apo <= 0:
+        return 0.0
+    v_apo = math.sqrt(max(MU * (2.0 / r_apo - 1.0 / state["a"]), 0.0))
+    v_circ = math.sqrt(MU / r_apo)
+    return max(v_circ - v_apo, 0.0)
+
+
 def terrain_height(angle):
     """Deterministic hills so the ground is not a perfectly smooth arc.
     Flattened near the launch site because we did pour concrete there."""
@@ -1126,6 +1139,43 @@ class Autopilot:
             trim = (self.g_limit * G0) / vehicle.accel
             vehicle.throttle = clamp(vehicle.throttle * trim, 0.25, 1.0)
             self.status = "acceleration limited"
+
+    def _circularise(self, vehicle, dt, state, log):
+        vehicle.steer_towards(vehicle.prograde_angle(), dt)
+
+        if not state["closed"]:
+            vehicle.throttle = 0.0
+            self.status = "escape trajectory - nothing to circularise"
+            return
+
+        needed = circularisation_dv(vehicle.pos, vehicle.vel)
+        if needed <= 0.5:
+            vehicle.throttle = 0.0
+            self.mode = self.OFF
+            self.status = "orbit achieved"
+            log("ORBIT INSERTION COMPLETE")
+            return
+
+        mass = vehicle.total_mass()
+        thrust = vehicle.active_stage().thrust_vac if vehicle.active_stage() else 0.0
+        if thrust <= 0:
+            vehicle.throttle = 0.0
+            self.status = "no engine available"
+            return
+
+        burn_time = needed * mass / thrust
+        remaining = time_to_apoapsis(vehicle.pos, vehicle.vel)
+
+        #  already dropping back in, no point waiting, just burn
+        decaying = vehicle.altitude < ATMO_TOP * 1.2 and vehicle.vertical_speed < 0.0
+
+        if remaining is None or remaining <= burn_time * 0.5 or decaying:
+            vehicle.throttle = 1.0
+            self.status = "circularisation burn, %.0f m/s to go" % needed
+            return
+
+        vehicle.throttle = 0.0
+        self.status = "coasting, burn in %.0f s" % (remaining - burn_time * 0.5)
 
 
 OBJECTIVES = [
