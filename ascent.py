@@ -503,14 +503,14 @@ def build_presets():
 
     sparrow = Design("Sparrow LV")
     sparrow.stages = [
-        ["eng_meridian", "tank_med", "util_fins"],
+        ["eng_meridian", "tank_large", "util_fins"],
         ["eng_pebble", "tank_small", "pay_cubesat", "util_fairing"],
     ]
     presets.append(sparrow)
 
     harrier = Design("Harrier II")
     harrier.stages = [
-        ["eng_meridian", "eng_meridian", "tank_core", "util_fins"],
+        ["eng_meridian", "eng_meridian", "eng_meridian", "tank_core", "util_fins"],
         ["eng_auriga", "eng_auriga", "tank_med", "util_avionics"],
         ["pay_comsat", "util_fairing"],
     ]
@@ -518,8 +518,8 @@ def build_presets():
 
     bastion = Design("Bastion Heavy")
     bastion.stages = [
-        ["eng_vulcan", "tank_core", "util_fins"],
-        ["eng_titan", "tank_med", "util_avionics"],
+        ["eng_vulcan", "tank_core", "tank_core", "util_fins"],
+        ["eng_titan", "tank_hydro", "util_avionics"],
         ["eng_auriga", "tank_small", "pay_crew", "util_fairing", "util_rcs"],
     ]
     presets.append(bastion)
@@ -1044,8 +1044,8 @@ class Autopilot:
     def __init__(self):
         self.mode = self.OFF
         self.target_apoapsis = 200000.0
-        self.turn_start = 500.0
-        self.turn_end = 45000.0
+        self.turn_start = 700.0
+        self.turn_end = 58000.0
         self.autostage = True
         self.g_limit = 3.8
         self.status = "disengaged"
