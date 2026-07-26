@@ -1074,7 +1074,7 @@ class Autopilot:
         altitude = vehicle.altitude
         apoapsis = state["apoapsis"]
 
-        if state["closed"] and state["periapsis"] >= 140000.0:
+        if state["closed"] and state["periapsis"] >= self.target_apoapsis * 0.92:
             vehicle.throttle = 0.0
             self.mode = self.OFF
             self.status = "orbit achieved"
@@ -1148,14 +1148,14 @@ class Autopilot:
             self.status = "escape trajectory - nothing to circularise"
             return
 
-        needed = circularisation_dv(vehicle.pos, vehicle.vel)
-        if needed <= 0.5:
+        if state["periapsis"] >= ATMO_TOP:
             vehicle.throttle = 0.0
             self.mode = self.OFF
             self.status = "orbit achieved"
             log("ORBIT INSERTION COMPLETE")
             return
 
+        needed = circularisation_dv(vehicle.pos, vehicle.vel)
         mass = vehicle.total_mass()
         thrust = vehicle.active_stage().thrust_vac if vehicle.active_stage() else 0.0
         if thrust <= 0:
