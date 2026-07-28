@@ -8,14 +8,34 @@ A little rocket-building and launch simulator that runs in a pygame window. Bolt
 
 The flight model tries to be honest about the physics rather than faking it: gravity falls off with the square of distance, the atmosphere is layered like the real ISA and thins out with altitude, drag changes with Mach number, and engine thrust drops as you climb out of the thick air. Everything on screen is drawn with plain shapes, so there are no images, sounds, or extra files to download.
 
-## Running it
+## Play it in the browser
+
+**https://hidden-ghost-123.github.io/ROCKET-FLYING-SIM/**
+
+Click once to start it, give it a few seconds to pull down the Python runtime, and
+it runs the same `FINAL_CODE.PY` compiled to WebAssembly - nothing to install.
+The browser build keeps designs and records only until you reload the page, since
+it has no real disk to save them to.
+
+## Running it locally
 
 You'll need Python 3.9 or newer and pygame 2.x.
 
 ```
 pip install pygame
-python ascent.py
+python FINAL_CODE.PY
 ```
+
+## Rebuilding the web version
+
+The page under `docs/` is generated. After changing the game, rebuild it with:
+
+```
+pip install pygbag
+./build_web.sh
+```
+
+Then commit `docs/`. GitHub Pages serves it from the `main` branch, `/docs` folder.
 
 ## How it plays
 

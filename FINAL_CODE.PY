@@ -6,6 +6,7 @@
 ASCENT - Rocket Design and Launch Simulator
 """
 
+import asyncio
 import json
 
 
@@ -17,6 +18,10 @@ import sys
 from dataclasses import dataclass
 
 import pygame
+
+
+# the browser build runs the same file, it just can't touch a real disk
+ON_WEB = sys.platform in ("emscripten", "wasi")
 
 
 SCREEN_W = 1280
@@ -1463,7 +1468,7 @@ class App:
     def set_scene(self, scene):
         self.scene = scene
 
-    def run(self):
+    async def run(self):
         while self.running:
             dt = self.clock.tick(FPS) / 1000.0
             dt = min(dt, 0.1)
@@ -1475,6 +1480,8 @@ class App:
             self.scene.update(dt)
             self.scene.draw(self.screen)
             pygame.display.flip()
+            # hands the frame back to the browser, no-op on desktop
+            await asyncio.sleep(0)
         self.data.save()
         pygame.quit()
 
@@ -2805,11 +2812,11 @@ class ReportScene(Scene):
             button.draw(surface)
 
 
-def main():
+async def main():
     app = App()
-    app.run()
+    await app.run()
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    asyncio.run(main())
