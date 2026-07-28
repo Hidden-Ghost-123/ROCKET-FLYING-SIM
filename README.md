@@ -1,2 +1,40 @@
 # ROCKET-FLYING-SIM
 Stardance project source code
+
+
+# ASCENT
+
+A little rocket-building and launch simulator that runs in a pygame window. Bolt together a multi-stage vehicle in the assembly bay, roll it out to the pad, and see if you can make orbit.
+
+The flight model tries to be honest about the physics rather than faking it: gravity falls off with the square of distance, the atmosphere is layered like the real ISA and thins out with altitude, drag changes with Mach number, and engine thrust drops as you climb out of the thick air. Everything on screen is drawn with plain shapes, so there are no images, sounds, or extra files to download.
+
+## Running it
+
+You'll need Python 3.9 or newer and pygame 2.x.
+
+```
+pip install pygame
+python ascent.py
+```
+
+## How it plays
+
+Start in the **assembly bay**, where you stack engines, tanks, payloads, and utility parts into stages. The panel on the right keeps a running tally of mass, thrust-to-weight, and delta-v, and it'll warn you if the design won't fly. There are a few ready-made rockets to load if you'd rather just launch something.
+
+Then you **fly**. You can hand-fly it with the keyboard or hand the ascent over to the autopilot, which flies a gravity turn, eases off through max-Q, coasts up to apoapsis, and circularises for you. A map view shows your orbit; the flight report at the end plots altitude, speed, dynamic pressure, and mass over the whole flight, and you can dump the telemetry to CSV.
+
+Press **F1** in flight for the full list of controls. The short version:
+
+- `A` / `D` — steer
+- `Shift` / `Ctrl` — throttle up / down (`Z` full, `X` cut)
+- `Space` — stage separation
+- `T` — cycle the autopilot
+- `M` — map view
+- `,` / `.` — time warp
+- `Esc` — end the flight and see the report
+
+Your designs, records, and completed objectives are saved to `ascent_save.json` next to the game.
+
+## A tip
+
+Don't yank it around. Climb straight up until you're a few hundred metres off the pad, then tip over gently and let the airflow do most of the turning for you. Fighting the air at high dynamic pressure is the fastest way to snap the rocket in half.
