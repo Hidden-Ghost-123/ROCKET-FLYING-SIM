@@ -17,7 +17,15 @@ it runs the same `FINAL_CODE.PY` compiled to WebAssembly - nothing to install.
 The browser build keeps designs and records only until you reload the page, since
 it has no real disk to save them to.
 
-## Running it locally
+## Download it for Windows
+
+Grab `ASCENT.exe` from the [latest release](https://github.com/Hidden-Ghost-123/ROCKET-FLYING-SIM/releases/latest)
+and double-click it. It's a single self-contained file with Python and pygame
+already inside, so there's nothing to install. Windows may warn about an
+unrecognised publisher the first time - that's just because the file isn't code
+signed. Your save file lands next to the exe.
+
+## Running it from source
 
 You'll need Python 3.9 or newer and pygame 2.x.
 
@@ -36,6 +44,19 @@ pip install pygbag
 ```
 
 Then commit `docs/`. GitHub Pages serves it from the `main` branch, `/docs` folder.
+
+## Rebuilding the Windows executable
+
+Built with PyInstaller, on Windows, against a Python that already has pygame:
+
+```
+pip install pyinstaller
+copy FINAL_CODE.PY ASCENT.py
+pyinstaller --onefile --noconsole --name ASCENT ASCENT.py
+```
+
+The exe appears in `dist\ASCENT.exe` and gets attached to a GitHub release
+rather than committed - it's 26 MB of bundled interpreter.
 
 ## How it plays
 
